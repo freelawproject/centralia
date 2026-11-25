@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from .. import model as m
@@ -19,60 +20,92 @@ from ..pdfio.model import Line
 from .bylines import (_DELIVER_VERBS, BylineParser,
                       conformed_signature_author, normalize_opinion_type)
 from .footnotes import (FootnoteZones, admit_flush_labels, detect_label,
-                        line_marks)
+                        line_markup, line_marks)
+from .hyphens import mend
 from .segments import Segment, Segmenter
 
 
-def _join(lines: list[Line], vocab: set[str] | None) -> str:
-    """Join wrapped lines (inline markup preserved); rejoin a line-break
-    hyphen only when the document's own vocabulary proves the unbroken word
-    (never from the signal being disambiguated)."""
-    from .footnotes import line_markup
+def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
+    """Join a paragraph's wrapped lines into one string of inline markup.
+
+    A line-end hyphen is mended by `hyphens.mend`: dropped when it is the
+    line's ('ac-' / 'tivity' -> 'activity'), kept and welded when it is the
+    word's ('two-' / 'step' -> 'two-step'), and followed by a space only
+    when SUSPENDED ('pre- and post-trial').
+
+    Args:
+        lines: The paragraph's lines, in reading order.
+        vocab: The document's word counts (`geometry.learn_vocabulary`),
+            the evidence for each line-end hyphen; None when unknown.
+
+    Returns:
+        The joined markup, with a `<pagenumber/>` marker wherever the
+        paragraph crosses a page turn.
+    """
+    # The closing tag an italic (or bold, underlined) word broken at the
+    # margin ends its line on: 'Kateland R. Jack-</em>'.
+    broken_emphasis = re.compile(r"-</(em|i|b|strong|u)>$")
+
+    def page_turn_marker(page: int, previous_page: int | None) -> str:
+        """Mark a page turn that falls inside the paragraph.
+
+        A paragraph that CROSSES a page turn carries the turn INSIDE it:
+        ca1's page 3 opens 'son.  In November 2022…' mid-sentence, and a
+        marker placed at the next paragraph would misreport the page.
+
+        Args:
+            page: The page of the line being joined.
+            previous_page: The page of the line before it; None for the
+                paragraph's first line.
+
+        Returns:
+            The `<pagenumber/>` marker, or "" when the page did not turn.
+        """
+        if previous_page is None or page == previous_page:
+            return ""
+        return f'<pagenumber value="{page}"/>'
+
+    def fold_broken_emphasis(previous: str, text: str) -> tuple[str, str]:
+        """Fold an emphasized word broken at the margin back into one run.
+
+        The word closes its run on the hyphen and reopens it on the next
+        line ('Kateland R. Jack-</em>' / '<em>son, </em>…' — the scotus
+        preliminary print's counsel list, where every name is italic).
+        Folding the pair leaves the hyphen at the end of `previous`, so the
+        break is seen and the word mended like any other.
+
+        Args:
+            previous: The joined markup so far.
+            text: The next line's markup.
+
+        Returns:
+            `previous` and `text`, without the closing and reopening tags
+            when they fold; unchanged otherwise.
+        """
+        closing = broken_emphasis.search(previous)
+        opening = f"<{closing.group(1)}>" if closing else None
+        if opening is None or not text.startswith(opening):
+            return previous, text
+        return previous[: closing.start() + 1], text[len(opening) :]
+
     parts: list[str] = []
-    _pg = None
+    previous_page = None
     for line in lines:
         text = line_markup(line).strip()
         if not text:
             continue
-        # A paragraph that CROSSES a page turn carries the turn INSIDE it:
-        # ca1's page 3 opens 'son.  In November 2022…' mid-sentence, and a
-        # marker placed at the next paragraph would misreport the page.
-        if _pg is not None and line.page != _pg:
-            parts.append(f'<pagenumber value="{line.page}"/>')
-        _pg = line.page
-        # AN ITALIC WORD BROKEN AT THE MARGIN closes its run on the hyphen
-        # and reopens it on the next line ('Kateland R. Jack-</em>' /
-        # '<em>son, </em>…' — the scotus preliminary print's counsel list,
-        # where every name is italic). Fold the pair, so the break is seen
-        # and the word mended like any other.
+        # A turn inside a broken word sits at the break itself
+        # ('activ<pagenumber/>ity'), never between the halves with spaces.
+        marker = page_turn_marker(line.page, previous_page)
+        previous_page = line.page
         if parts:
-            _mc = re.search(r"-</(em|i|b|strong|u)>$", parts[-1])
-            if _mc and text.startswith(f"<{_mc.group(1)}>"):
-                parts[-1] = parts[-1][:_mc.start() + 1]
-                text = text[len(_mc.group(1)) + 2:]
-        if parts and parts[-1].endswith("-") and vocab:
-            head = parts[-1]
-            word = []
-            for ch in reversed(head[:-1]):
-                if ch.isalpha() or ch in "’'":
-                    word.append(ch)
-                else:
-                    break
-            first = re.sub(r"<[^>]*>", "", text.split()[0]).strip(
-                "“”\"'’‘()[]{}.,;:!?").lower() if text.split() else ""
-            joined = ("".join(reversed(word)) + first).lower()
-            if word and joined in vocab:
-                parts[-1] = head[:-1] + text.split()[0]
-                rest = text.split(maxsplit=1)
-                text = rest[1] if len(rest) > 1 else ""
-                if not text:
-                    continue
-        # A line-break hyphen never earns a space: when the vocabulary
-        # can't prove the unbroken word, keep the hyphen and WELD the wrap
-        # ('non-' + 'compete' -> 'non-compete', never 'non- compete').
-        if parts and parts[-1].endswith("-") and text:
-            parts[-1] = parts[-1] + text
-            continue
+            parts[-1], text = fold_broken_emphasis(parts[-1], text)
+            mended = mend(parts[-1], text, vocab, marker)
+            if mended is not None:
+                parts[-1] = mended
+                continue
+        if marker:
+            parts.append(marker)
         parts.append(text)
     return " ".join(parts)
 
