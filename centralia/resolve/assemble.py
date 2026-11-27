@@ -1010,32 +1010,66 @@ def _group_footnotes(
     ]
 
 
-def _note_prose(lab: str, lines: list[Line],
-                vocab: set[str] | None) -> list:
-    """A note's prose run -> one Paragraph, its label glyphs stripped."""
+def _note_prose(
+    label: str,
+    lines: list[Line],
+    vocab: Collection[str] | None,
+) -> list[m.Paragraph]:
+    """Read a run of a footnote's prose lines as one paragraph.
+
+    The first line carries the note's label glyphs, which are stripped: the
+    label is kept on the footnote, not in its text. The first line is read
+    as plain text and the rest through `_join`, which keeps their markup;
+    the two are then joined like any other wrap. A first line ending in a
+    hyphen is mended by `hyphens.mend` ('ac-' / 'tivity' reads 'activity',
+    'two-' / 'step' keeps 'two-step'), never left as 'Ex- change'.
+
+    The label is stripped with the '.' or space after it ('1. See' gives
+    'See'). A first line of at most ``label_mark_width`` characters that
+    does not begin with the label is the label's mark alone, printed in
+    another form than the label reads, so it gives no text.
+
+    Args:
+        label: The note's label ('1', '*'), or '?' for a carried tail or a
+            run that does not open the note, whose first line has no label
+            to strip.
+        lines: The run's lines, top to bottom.
+        vocab: The document's word counts, the evidence for mending a
+            hyphen at a line end (`geometry.learn_vocabulary`).
+
+    Returns:
+        One paragraph, or none when the run has no text once its label is
+        stripped.
+
+    Examples:
+        A run labeled '1', with the paragraph it gives::
+
+            '1. See Smith v. Jones, the ac-'
+            'tivity at issue.'
+            -> 'See Smith v. Jones, the activity at issue.'
+
+        The first line '1 A two-' followed by 'step test.' reads
+        'A two-step test.': 'two-step' is a listed compound. A run labeled
+        '?' keeps its first line whole: 'the court below.' stays as it is.
+    """
+    carried_tail_label = "?"
+    label_mark_width = 3
+
     if not lines:
         return []
     first = lines[0].plain.strip()
-    if lab != "?" and first.startswith(lab):
-        first = first[len(lab):].lstrip(". ")
-    elif lab != "?" and len(first) <= 3:
+    has_label = label != carried_tail_label
+    if has_label and first.startswith(label):
+        first = first[len(label) :].lstrip(". ")
+    elif has_label and len(first) <= label_mark_width:
         first = ""
     rest = _join(lines[1:], vocab)
-    if first.endswith("-") and rest:
-        head_word = []
-        for ch in reversed(first[:-1]):
-            if ch.isalpha() or ch in "’'":
-                head_word.append(ch)
-            else:
-                break
-        first_tok = rest.split()[0] if rest.split() else ""
-        probe = ("".join(reversed(head_word))
-                 + first_tok.strip("“”\"'’‘()[]{}.,;:!?")).lower()
-        text = (first[:-1] + rest) if (head_word and vocab and probe in vocab)\
-            else (first + rest)
-    else:
-        text = " ".join(x for x in (first, rest) if x)
-    return [m.Paragraph(text=text, prov=_prov(lines))] if text else []
+    text = mend(first, rest, vocab) if first.endswith("-") else None
+    if text is None:
+        text = " ".join(part for part in (first, rest) if part)
+    if not text:
+        return []
+    return [m.Paragraph(text=text, prov=_prov(lines))]
 
 
 def _note_with_tables(lab: str, lines: list[Line], grids: list,
