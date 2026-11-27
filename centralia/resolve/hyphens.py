@@ -19,7 +19,7 @@ from evidence, strongest first:
 3. THE CORPUS'S COMPOUNDS (`hyphen_compounds.txt`): two-part compounds the
    federal appellate corpus prints hyphenated mid-line more often than
    whole, in at least three papers ('well-established', 'so-called').
-4. Otherwise the hyphen is the line's: JOIN. Measured on the SCOTUS and
+4. Otherwise, the hyphen is the line's: JOIN. Measured on the SCOTUS and
    circuit corpus (248,686 line-end breaks), the corpus settles 46,080 of
    the breaks the paper itself gives no evidence for, and 96.5% of those
    are line-break hyphens — keeping the hyphen by default printed
@@ -30,112 +30,206 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection
 from functools import cache
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-_TAG = re.compile(r"<[^>]*>")
-_EDGE = "“”\"'’‘()[]{}.,;:!?*†‡§¶"
-
-# A SUSPENDED hyphen stands in for the second half of a compound the
-# connective is about to complete ('pre- and post-trial', 'five- to
-# ten-second'). The shape is closed: a bare connective followed by a word
-# that is ITSELF hyphenated. A broken 'day-to-day' resumes 'to-day' (no
-# space), and 'O'Con-' / 'nor' is followed by no compound.
-_SUSPENDED = re.compile(r"^(?:and|or|nor|to)\s+\S*[a-z]-[a-z]", re.I)
-
-# A BARE FUNCTION WORD after the break closes a compound ('benefit-' /
-# 'of', 'agreed-' / 'to', 'would-' / 'be'): no syllable break leaves these
-# as a word's tail. Not 'out' / 'up', which close 'with-' / 'out' and
-# 'back-' / 'up'.
-_PARTICLES = frozenset({"of", "to", "in", "on", "by", "for", "be"})
-
-# Name prefixes that never take a hyphen of their own ('Mc-' / 'Connell').
-_NAME_PREFIXES = frozenset({"mc", "mac"})
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 Break = Literal["join", "keep", "space"]
 
 
 @cache
 def compounds() -> frozenset[str]:
+    """Load the corpus's two-part compounds.
+
+    The list is read once and cached. Lines starting with '#' are its
+    header, which names the script that regenerates it
+    (`scripts/mine_hyphen_compounds.py`).
+
+    Returns:
+        Each compound, lowercase, with its hyphen.
+
+    Examples:
+        >>> "well-established" in compounds()
+        True
+        >>> "ac-tivity" in compounds()
+        False
+    """
     path = Path(__file__).with_name("hyphen_compounds.txt")
     lines = path.read_text(encoding="utf-8").splitlines()
-    return frozenset(w.strip() for w in lines
-                     if w.strip() and not w.startswith("#"))
-
-
-def _count(vocab: Collection[str] | None, word: str) -> int:
-    if not vocab:
-        return 0
-    if isinstance(vocab, Counter):
-        return vocab[word]
-    return 1 if word in vocab else 0
-
-
-def _plain(s: str) -> str:
-    return _TAG.sub("", s)
+    return frozenset(
+        line.strip()
+        for line in lines
+        if line.strip() and not line.startswith("#")
+    )
 
 
 def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
-    """``left``: the token the line ends on, hyphen included ('ac-');
-    ``text``: the next line ('tivity.' …). Markup is ignored.
+    """Decide what a hyphen at the end of a line is.
 
-    'join' drops the hyphen, 'keep' welds the wrap onto it, 'space' leaves
-    a suspended hyphen standing before its conjunction."""
-    ltok = _plain(left).lstrip(_EDGE)
-    text = _plain(text).strip()
-    rtok = text.split()[0].strip(_EDGE) if text else ""
-    if not ltok.endswith("-") or not rtok or not rtok[0].isalpha():
-        # '1983-' / '2019', '§§ 1291-' / '(b)': not a word broken in two
-        return "keep"
-    stem = ltok[:-1]
-    i = len(stem)
-    while i and (stem[i - 1].isalpha() or stem[i - 1] in "’'"):
-        i -= 1
-    lseg, before = stem[i:], stem[:i]
-    if not lseg:
-        return "keep"
-    rseg = rtok.split("-")[0]
-    joined = (lseg + rseg).lower()
-    hyphened = f"{lseg}-{rseg}".lower()
+    The evidence is weighed in the order the module docstring gives: the
+    document's own words, the shape of the break, the corpus's compounds,
+    and otherwise a join. Markup is ignored, and so is the punctuation at
+    the words' edges (quotes, brackets, sentence marks, footnote symbols).
 
-    # 1. the document's own words
-    j, h = _count(vocab, joined), _count(vocab, hyphened)
-    if j or h:
-        return "join" if j >= h else "keep"
-    # 2. the shape of the break
-    if _SUSPENDED.match(text):
+    The broken word is the run of letters (and apostrophes) before the
+    hyphen, and the next line's first token up to its own hyphen: in
+    '(non-ac-' / 'tivity)' the parts are 'ac' and 'tivity', and the 'non-'
+    before them marks a chain.
+
+    The shapes that keep the hyphen without document evidence:
+
+    - SUSPENDED: the next line opens with a bare connective ('and', 'or',
+      'nor', 'to') followed by a word that is ITSELF hyphenated ('pre-' /
+      'and post-trial'). A broken 'day-to-day' resumes 'to-day', with no
+      space, and "O'Con-" / 'nor' is followed by no compound.
+    - A CHAIN: a hyphen or a digit before the left part ('case-by-' /
+      'case', '19th-' / 'century'), or a hyphen inside the next token
+      ('out-' / 'of-state').
+    - A PARTICLE: a bare function word ('of', 'to', 'in', 'on', 'by',
+      'for', 'be') closes a compound ('benefit-' / 'of'); no syllable break
+      leaves one as a word's tail. 'out' and 'up' are not particles here,
+      because they close 'with-' / 'out' and 'back-' / 'up'.
+    - A CAPITAL after the break opens a second name ('Rooker-' /
+      'Feldman'), unless both parts are all capitals ('DE-' / 'FENDANT')
+      or the left part is a name prefix that never takes a hyphen of its
+      own ('Mc-' / 'Connell').
+
+    Args:
+        left: The token the line ends on, hyphen included ('ac-').
+        text: The next line ('tivity.' ...).
+        vocab: The document's words, as `geometry.learn_vocabulary` counts
+            them. A plain set counts each word it holds once.
+
+    Returns:
+        'join' to drop the hyphen, 'keep' to weld the next line onto it,
+        'space' to leave a suspended hyphen standing before its
+        connective. 'keep' too when the break is not a word broken in two
+        ('1983-' / '2019', '§§ 1291-' / '(b)').
+
+    Examples:
+        >>> decide("ac-", "tivity was lawful.", None)
+        'join'
+        >>> decide("two-", "step test", {"two-step"})
+        'keep'
+        >>> decide("pre-", "and post-trial motions", None)
+        'space'
+        >>> decide("Rooker-", "Feldman doctrine", None)
+        'keep'
+        >>> decide("well-", "established rule", None)
+        'keep'
+    """
+    markup_tag = re.compile(r"<[^>]*>")
+    edge_punctuation = (
+        "\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?*\u2020\u2021\u00a7\u00b6"
+    )
+    word_apostrophes = "\u2019'"
+    suspended_hyphen = re.compile(
+        r"^(?:and|or|nor|to)\s+\S*[a-z]-[a-z]",
+        re.IGNORECASE,
+    )
+    particles = frozenset({"of", "to", "in", "on", "by", "for", "be"})
+    name_prefixes = frozenset({"mc", "mac"})
+
+    def count(word: str) -> int:
+        """Count how often the document prints ``word``.
+
+        Args:
+            word: A lowercase word, with or without a hyphen.
+
+        Returns:
+            The word's count in ``vocab``; 1 or 0 when ``vocab`` is a plain
+            set; 0 when there is no ``vocab``.
+        """
+        if not vocab:
+            return 0
+        if isinstance(vocab, Counter):
+            return vocab[word]
+        return int(word in vocab)
+
+    left_token = markup_tag.sub("", left).lstrip(edge_punctuation)
+    text = markup_tag.sub("", text).strip()
+    right_token = text.split()[0].strip(edge_punctuation) if text else ""
+    if (
+        not left_token.endswith("-")
+        or not right_token
+        or not right_token[0].isalpha()
+    ):
+        return "keep"
+    stem = left_token[:-1]
+    start = len(stem)
+    while start and (
+        stem[start - 1].isalpha() or stem[start - 1] in word_apostrophes
+    ):
+        start -= 1
+    left_part, before_left_part = stem[start:], stem[:start]
+    if not left_part:
+        return "keep"
+    right_part = right_token.split("-")[0]
+
+    joined_count = count((left_part + right_part).lower())
+    hyphenated = f"{left_part}-{right_part}".lower()
+    hyphenated_count = count(hyphenated)
+    if joined_count or hyphenated_count:
+        return "join" if joined_count >= hyphenated_count else "keep"
+    if suspended_hyphen.match(text):
         return "space"
-    if "-" in before or "-" in rtok or any(c.isdigit() for c in before):
-        return "keep"
-    if rtok.lower() in _PARTICLES:
-        return "keep"
-    if (rseg[0].isupper() and not (lseg.isupper() and rseg.isupper())
-            and lseg.lower() not in _NAME_PREFIXES):
-        return "keep"
-    # 3. the corpus's compounds
-    if hyphened in compounds():
-        return "keep"
-    # 4. the line's hyphen
-    return "join"
+
+    is_chain = (
+        "-" in before_left_part
+        or "-" in right_token
+        or any(character.isdigit() for character in before_left_part)
+    )
+    is_particle = right_token.lower() in particles
+    opens_name = (
+        right_part[0].isupper()
+        and not (left_part.isupper() and right_part.isupper())
+        and left_part.lower() not in name_prefixes
+    )
+    is_compound = hyphenated in compounds()
+    keeps_hyphen = is_chain or is_particle or opens_name or is_compound
+    return "keep" if keeps_hyphen else "join"
 
 
-def mend(head: str, text: str, vocab: Collection[str] | None,
-         seam: str = "") -> str | None:
-    """Join ``text`` (the next line) onto ``head`` (ending in '-').
+def mend(
+    head: str,
+    text: str,
+    vocab: Collection[str] | None,
+    seam: str = "",
+) -> str | None:
+    """Join ``text``, the next line, onto ``head``, which ends in '-'.
 
-    ``seam`` is markup that sits at the break itself (a page-turn marker)
-    and stays there whichever way the hyphen goes. Returns None when the
-    two stay separate words (a suspended hyphen) — the caller joins them
-    with its ordinary space."""
+    `decide` says whether the hyphen is dropped or kept. ``seam`` is markup
+    that sits at the break itself (a page-turn marker); it stays at the
+    break whichever way the hyphen goes.
+
+    Args:
+        head: The text so far, ending in the line's last token.
+        text: The next line.
+        vocab: The document's words (see `decide`).
+        seam: Markup to place at the break.
+
+    Returns:
+        The joined text; None when the two stay separate words (a suspended
+        hyphen), or when ``head`` does not end in '-' or ``text`` is empty.
+        The caller then joins them with its ordinary space.
+
+    Examples:
+        >>> mend("the ac-", "tivity was lawful.", None)
+        'the activity was lawful.'
+        >>> mend("a two-", "step test", {"two-step"})
+        'a two-step test'
+        >>> mend("the ac-", "tivity", None, seam="<pagenumber/>")
+        'the ac<pagenumber/>tivity'
+        >>> mend("pre-", "and post-trial", None) is None
+        True
+    """
     if not head.endswith("-") or not text:
         return None
-    left = head.split()[-1] if head.split() else head
-    kind = decide(left, text, vocab)
-    if kind == "join":
-        return head[:-1] + seam + text
-    if kind == "keep":
-        return head + seam + text
-    return None
-
+    kind = decide(head.rsplit(maxsplit=1)[-1], text, vocab)
+    if kind == "space":
+        return None
+    hyphen = "-" if kind == "keep" else ""
+    return head[:-1] + hyphen + seam + text
