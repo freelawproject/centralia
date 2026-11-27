@@ -114,6 +114,17 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
         connective. 'keep' too when the break is not a word broken in two
         ('1983-' / '2019', '§§ 1291-' / '(b)').
 
+    Todo:
+        * Keep the hyphen of the second compound of a suspended pair broken
+          at its own hyphen. 'drug- and theft-' / 'related' (ca11 United
+          States v. Cherry) joins to 'theftrelated', because only the
+          line's last token reaches `decide`, not the 'drug- and' before
+          it.
+        * Add surname prefixes beyond Mc/Mac. A capital after 'De-', 'Le-'
+          or 'La-' keeps the hyphen today: 'Gannett Co. v. De-' /
+          'Pasquale' (Villarreal v. Texas), 'Siegel v. Le-' / 'Pore'
+          (ca11), 'William La-' / 'Marca' (SCOTUS).
+
     Examples:
         >>> decide("ac-", "tivity was lawful.", None)
         'join'
