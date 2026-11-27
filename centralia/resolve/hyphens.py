@@ -16,9 +16,12 @@ from evidence, strongest first:
    digit ('19th-' / 'century') is the chain's own, and so is one closed by
    a bare particle ('benefit-' / 'of'); a capital after the break opens a
    second name ('Rooker-' / 'Feldman').
-3. THE CORPUS'S COMPOUNDS (`hyphen_compounds.txt`): two-part compounds the
-   federal appellate corpus prints hyphenated mid-line more often than
-   whole, in at least three papers ('well-established', 'so-called').
+3. THE CORPUS'S COMPOUNDS (`centralia/data/hyphen_compounds.txt`):
+   hyphenated words the federal appellate corpus prints mid-line more
+   often than whole, in at least three papers, and that an English
+   dictionary vouches for ('well-established', 'so-called'). A chain is
+   listed whole ('rent-a-car'), never as its pieces ('a-car'); a break
+   inside a chain is already kept by its shape.
 4. Otherwise, the hyphen is the line's: JOIN. Measured on the SCOTUS and
    circuit corpus (248,686 line-end breaks), the corpus settles 46,080 of
    the breaks the paper itself gives no evidence for, and 96.5% of those
@@ -31,7 +34,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from functools import cache
-from pathlib import Path
+from importlib.resources import files
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -42,22 +45,24 @@ Break = Literal["join", "keep", "space"]
 
 @cache
 def compounds() -> frozenset[str]:
-    """Load the corpus's two-part compounds.
+    """Load the corpus's hyphenated words.
 
-    The list is read once and cached. Lines starting with '#' are its
-    header, which names the script that regenerates it
-    (`scripts/mine_hyphen_compounds.py`).
+    The list, `centralia/data/hyphen_compounds.txt`, is read once and
+    cached. Lines starting with '#' are its header, which names the script
+    that regenerates it (`scripts/mine_hyphen_compounds.py`).
 
     Returns:
-        Each compound, lowercase, with its hyphen.
+        Each word, lowercase, with its hyphens; a chain whole.
 
     Examples:
         >>> "well-established" in compounds()
         True
-        >>> "ac-tivity" in compounds()
+        >>> "rent-a-car" in compounds()
+        True
+        >>> "a-car" in compounds()
         False
     """
-    path = Path(__file__).with_name("hyphen_compounds.txt")
+    path = files("centralia") / "data" / "hyphen_compounds.txt"
     lines = path.read_text(encoding="utf-8").splitlines()
     return frozenset(
         line.strip()
