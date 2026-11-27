@@ -926,63 +926,88 @@ def _segment_blocks(seg: Segment, segmenter: Segmenter,
     return _paragraph_blocks(seg, segmenter, vocab)
 
 
-def _group_footnotes(zone_lines: list[Line], flush: dict[int, str],
-                     vocab: set[str] | None,
-                     grids: list | None = None) -> list[m.Footnote]:
-    """Zone lines -> Footnote objects, split where a label opens a note.
+def _group_footnotes(
+    zone_lines: list[Line],
+    flush: dict[int, str],
+    vocab: Collection[str] | None,
+    grids: list | None = None,
+) -> list[m.Footnote]:
+    """Group a page's footnote-zone lines into footnotes.
 
-    ``grids``: the drawn tables of this page. A NOTE MAY PRINT A TABLE —
-    ind footnotes its lien chronology as a two-column ruled table that
-    continues onto the next page (edgerock, p27) — and a note's zone lines
-    are read the same way a writing's are: the lines inside a grid are its
-    cells, the rest is the note's prose."""
-    notes: list[tuple[str, list[Line]]] = []
-    for line in zone_lines:
-        lab = detect_label(line) or flush.get(line.id)
-        if lab is not None:
-            notes.append((lab, [line]))
-        elif notes:
-            notes[-1][1].append(line)
+    A new note opens on every line that carries a label; each following
+    line without one continues it. A NOTE MAY PRINT A TABLE (ind footnotes
+    its lien chronology as a two-column ruled table that continues onto the
+    next page, edgerock p27): its lines inside a drawn grid are read as the
+    table's cells, and the rest as the note's prose, the same way a
+    writing's lines are read.
+
+    Args:
+        zone_lines: The lines of the page's footnote zone, top to bottom.
+        flush: Labels the assembly admitted by line id: a body-size label
+            the zone itself does not prove (`admit_flush_labels`).
+        vocab: The document's word counts, the evidence for mending a
+            hyphen at a line end (`geometry.learn_vocabulary`).
+        grids: The page's drawn tables, if any.
+
+    Returns:
+        One footnote per note, in zone order. Lines before the zone's first
+        label are the tail of a note from an earlier page; they form a
+        footnote labeled '?', whose home is found later.
+
+    Examples:
+        A zone read top to bottom, with the footnotes it gives::
+
+            'the court below. Id., at 4.'    -> Footnote('?'), carried tail
+            '1 See Smith v. Jones, 500 U. S.' -> opens Footnote('1')
+            '1, 12 (1990).'                    -> continues Footnote('1')
+            '2 Id., at 13.'                    -> opens Footnote('2')
+
+        Footnote('1') reads 'See Smith v. Jones, 500 U. S. 1, 12 (1990).'
+        A '*' at body size opens a note only when ``flush`` admits it.
+    """
+    carried_tail_label = "?"
+
+    def split_into_notes() -> list[tuple[str, list[Line]]]:
+        """Split the zone where a label opens a note.
+
+        Returns:
+            Each note's label with its lines, in zone order.
+        """
+        notes: list[tuple[str, list[Line]]] = []
+        for line in zone_lines:
+            label = detect_label(line) or flush.get(line.id)
+            if label is None and notes:
+                notes[-1][1].append(line)
+                continue
+            if label is None:
+                label = carried_tail_label
+            notes.append((label, [line]))
+        return notes
+
+    def build_footnote(label: str, lines: list[Line]) -> m.Footnote:
+        """Read one note's lines as prose, or as prose and tables.
+
+        Args:
+            label: The note's label ('1', '*', or '?' for a carried tail).
+            lines: The note's lines, the label's own line first.
+
+        Returns:
+            The footnote, its label glyphs stripped from its text.
+        """
+        held_grids = [
+            grid
+            for grid in grids or ()
+            if any(grid.holds(line) for line in lines)
+        ]
+        if held_grids:
+            blocks = _note_with_tables(label, lines, held_grids, vocab)
         else:
-            notes.append(("?", [line]))   # carried tail with no home yet
-    out = []
-    for lab, lines in notes:
-        held = [g for g in (grids or ())
-                if any(g.holds(l) for l in lines)]
-        if held:
-            out.append(m.Footnote(label=lab, blocks=_note_with_tables(
-                lab, lines, held, vocab)))
-            continue
-        # Strip the label glyphs off the note's own first line.
-        first = lines[0].plain.strip()
-        if lab != "?" and first.startswith(lab):
-            first = first[len(lab):].lstrip(". ")
-        elif lab != "?" and len(first) <= 3:
-            first = ""
-        body_lines = lines[1:]
-        rest = _join(body_lines, vocab)
-        if first.endswith("-") and rest:
-            # The note's own first line wrapped on a hyphen: prove the
-            # unbroken word from the document vocabulary, else weld —
-            # never 'Ex- change'.
-            head_word = []
-            for ch in reversed(first[:-1]):
-                if ch.isalpha() or ch in "’'":
-                    head_word.append(ch)
-                else:
-                    break
-            first_tok = rest.split()[0] if rest.split() else ""
-            probe = ("".join(reversed(head_word))
-                     + first_tok.strip("“”\"'’‘()[]{}.,;:!?")).lower()
-            if head_word and vocab and probe in vocab:
-                text = first[:-1] + rest
-            else:
-                text = first + rest
-        else:
-            text = " ".join(x for x in (first, rest) if x)
-        out.append(m.Footnote(label=lab, blocks=_note_prose(lab, lines,
-                                                             vocab)))
-    return out
+            blocks = _note_prose(label, lines, vocab)
+        return m.Footnote(label=label, blocks=blocks)
+
+    return [
+        build_footnote(label, lines) for label, lines in split_into_notes()
+    ]
 
 
 def _note_prose(lab: str, lines: list[Line],
