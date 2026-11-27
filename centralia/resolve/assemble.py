@@ -15,6 +15,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from .. import model as m
+from ..audit import strip_tags
 from ..geometry import DocGeometry
 from ..pdfio.model import Line
 from .bylines import (_DELIVER_VERBS, BylineParser,
@@ -2630,57 +2631,110 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 result.headmatter_segments.extend(writing_segs[:banner_at])
                 # The banner itself is the writing's HEADING — keep it.
                 writing_segs = writing_segs[banner_at:]
-        def _flush_merge(blocks):
-            """Rejoin a paragraph the PAGE BREAK split: the first half ends
-            mid-sentence and the second half opens lowercase — one thought,
-            two sheets."""
-            from ..audit import strip_tags
-            merged = []
-            # The page the TAIL of merged[-1] currently sits on. The merged
-            # paragraph keeps its FIRST page in `prov` (it starts there, and
-            # that is what `data-pg` should say), so comparing the next
-            # block against `prov.page` re-reports the same turn on every
-            # further block of the new page: fla/kaczmar merged eight blocks
-            # off page 88 onto a paragraph opening on 87 and printed '88'
-            # eight times, welded into the prose at each line join.
-            tail_pg: list[int] = []
-            for b in blocks:
-                prev_plain = (strip_tags(merged[-1].text).rstrip()
-                              if merged and isinstance(merged[-1], m.Paragraph)
-                              else "")
-                # A continuation may come back MISCLASSIFIED as a blockquote
-                # (an indented body rail reads as a quote) — a real quote
-                # never opens lowercase mid-sentence.
-                next_plain = (strip_tags(b.text).lstrip()
-                              if isinstance(b, (m.Paragraph, m.Blockquote))
-                              and b.text else "")
-                if (prev_plain and next_plain
-                        and prev_plain[-1:] not in ".!?:;\"”’"
-                        and next_plain[:1].islower()):
-                    prev = merged[-1]
-                    joined = prev.text.rstrip()
-                    # the turn happens HERE, inside the sentence — mark it
-                    _mk = (f'<pagenumber value="{b.prov.page}"/>'
-                           if b.prov.page != tail_pg[-1] else "")
-                    if joined.endswith("-"):
-                        joined = joined + _mk + b.text.lstrip()
-                    else:
-                        # The marker takes a space on BOTH sides. Welding it
-                        # to the next word printed 'respective plans 5of
-                        # reorganization' — v1 sets '… plans 5 of …' (bap1
-                        # banco_popular, and ~62k times across the corpus).
-                        joined = (joined + " " + _mk
-                                  + (" " if _mk else "") + b.text.lstrip())
-                    merged[-1] = m.Paragraph(
-                        text=joined,
-                        prov=m.Prov(prev.prov.page,
-                                    tuple(prev.prov.line_ids)
-                                    + tuple(b.prov.line_ids)))
-                    tail_pg[-1] = b.prov.page
-                else:
-                    merged.append(b)
-                    tail_pg.append(getattr(getattr(b, "prov", None),
-                                           "page", 0))
+        def _flush_merge(blocks: list) -> list:
+            """Rejoin the paragraphs a page break split in two.
+
+            A paragraph continues onto the next page when its first half
+            ends mid-sentence (no closing '.', '!', '?', ':', ';' or
+            closing quote) and its second half opens lowercase: one
+            thought, two sheets. The second half may come back as a
+            blockquote, because an indented body rail reads as a quote; a
+            real quote never opens lowercase mid-sentence, so it is
+            rejoined too.
+
+            The merged paragraph keeps its FIRST page in ``prov`` (it
+            starts there, and that is what ``data-pg`` should say), so the
+            page the paragraph's TAIL sits on is tracked apart from it.
+            Compared against ``prov.page`` instead, every further block of
+            the new page re-reported the same turn: fla/kaczmar merged
+            eight blocks off page 88 onto a paragraph opening on 87 and
+            printed '88' eight times, welded into the prose.
+
+            The turn happens inside the sentence, so a ``<pagenumber>``
+            marker is placed at the seam. It takes a space on BOTH sides:
+            welded to the next word it printed 'respective plans 5of
+            reorganization', where v1 sets '... plans 5 of ...' (bap1
+            banco_popular, and ~62k times across the corpus). A seam on a
+            line-end hyphen is mended by `hyphens.mend`, the marker sitting
+            at the break.
+
+            Args:
+                blocks: A writing's blocks, in reading order.
+
+            Returns:
+                The blocks, each split paragraph rejoined into one.
+
+            Examples:
+                Page 1 ends a paragraph, page 2 opens the next block::
+
+                    'The court held that the' + 'statute applies.'
+                    -> 'The court held that the <pagenumber value="2"/>
+                    statute applies.'
+
+                    'the ac-' + 'tivity was lawful.'
+                    -> 'the ac<pagenumber value="2"/>tivity was lawful.'
+
+                    'It is affirmed.' + 'and costs ...'   -> kept apart
+                    'held that' + 'The statute ...'       -> kept apart
+
+                A third block from page 2 that also continues the sentence
+                is joined with a space and no second marker.
+            """
+            sentence_end_marks = '.!?:;"\u201d\u2019'
+            prose_types = (m.Paragraph, m.Blockquote)
+
+            def continues(previous: object, block: object) -> bool:
+                """Tell whether ``block`` continues ``previous``'s sentence.
+
+                Args:
+                    previous: The last block merged so far.
+                    block: The next block of the writing.
+
+                Returns:
+                    True when ``previous`` is a paragraph ending
+                    mid-sentence and ``block`` is prose opening lowercase.
+                """
+                if not isinstance(previous, m.Paragraph):
+                    return False
+                if not isinstance(block, prose_types) or not block.text:
+                    return False
+                previous_plain = strip_tags(previous.text).rstrip()
+                block_plain = strip_tags(block.text).lstrip()
+                return (
+                    bool(previous_plain)
+                    and previous_plain[-1] not in sentence_end_marks
+                    and block_plain[:1].islower()
+                )
+
+            merged: list = []
+            tail_pages: list[int] = []
+            for block in blocks:
+                if not merged or not continues(merged[-1], block):
+                    merged.append(block)
+                    block_prov = getattr(block, "prov", None)
+                    tail_pages.append(getattr(block_prov, "page", 0))
+                    continue
+                previous = merged[-1]
+                head = previous.text.rstrip()
+                tail = block.text.lstrip()
+                page_marker = (
+                    f'<pagenumber value="{block.prov.page}"/>'
+                    if block.prov.page != tail_pages[-1]
+                    else ""
+                )
+                text = mend(head, tail, vocab, page_marker)
+                if text is None:
+                    marker_space = " " if page_marker else ""
+                    text = f"{head} {page_marker}{marker_space}{tail}"
+                merged[-1] = m.Paragraph(
+                    text=text,
+                    prov=m.Prov(
+                        previous.prov.page,
+                        tuple(previous.prov.line_ids)
+                        + tuple(block.prov.line_ids),
+                    ),
+                )
+                tail_pages[-1] = block.prov.page
             return merged
 
         # Lines the byline row already claimed must not render again: a
