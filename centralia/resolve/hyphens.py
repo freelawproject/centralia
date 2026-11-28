@@ -82,7 +82,9 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
     The broken word is the run of letters (and apostrophes) before the
     hyphen, and the next line's first token up to its own hyphen: in
     '(non-ac-' / 'tivity)' the parts are 'ac' and 'tivity', and the 'non-'
-    before them marks a chain.
+    before them marks a chain. When the next token is itself a chain
+    ('wa-' / 'tered-down'), the paper's counts of the whole chain it
+    completes ('watered-down') are evidence too.
 
     The shapes that keep the hyphen without document evidence:
 
@@ -188,6 +190,10 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
     joined_count = count((left_part + right_part).lower())
     hyphenated = f"{left_part}-{right_part}".lower()
     hyphenated_count = count(hyphenated)
+    if right_part != right_token:
+        chain = right_token.lower()
+        joined_count += count(f"{left_part.lower()}{chain}")
+        hyphenated_count += count(f"{left_part.lower()}-{chain}")
     if joined_count or hyphenated_count:
         return "join" if joined_count >= hyphenated_count else "keep"
     if suspended_hyphen.match(text):

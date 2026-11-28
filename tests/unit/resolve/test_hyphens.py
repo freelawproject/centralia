@@ -67,6 +67,12 @@ class TestDecideDocumentWords:
         text = "emption waiver that allows it"
         assert decide("pre-", text, vocab) == "join"
 
+    def test_joins_a_chain_the_paper_prints_whole(self) -> None:
+        """Starbucks v. McKinney: 'wa-' / 'tered-down'; 1 'watered-down'."""
+        vocab = Counter({"watered-down": 1})
+        text = "tered-down approach to equity."
+        assert decide("wa-", text, vocab) == "join"
+
     def test_counts_a_plain_set_once(self) -> None:
         """Vidal v. Elster: a set of words is evidence too ('amendment')."""
         text = "ment.  Pp. 3\u201322."
