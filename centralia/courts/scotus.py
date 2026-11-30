@@ -16,15 +16,21 @@ opinion prints again at its own head, so the cover's copy is superfluous.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
+from ..audit import strip_tags, unescape_xml
 from ..profile import CourtProfile
 from ..resolve.bylines import BylineGrammar
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.furniture import head_band_rows
 from ..resolve.headmatter import (_hm_line, _is_banner_row, _is_origin_row,
                                   looks_like_docket)
+from ..resolve.hyphens import decide
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 register(CourtProfile(
     "scotus", "Supreme Court of the United States",
@@ -308,26 +314,31 @@ _ORIGIN_OPENERS = ("on writ of certiorari", "on petition for", "on appeal",
                    "appeals from", "on request for", "on the application")
 
 
-def _welds(head: str, tail: str, vocab: set) -> bool:
-    """Does the hyphen at the end of ``head`` close a word broken at the
-    measure? Only the document's own word list can say."""
-    from ..audit import strip_tags, unescape_xml
-    left = unescape_xml(strip_tags(head)).rstrip()[:-1]
-    right = unescape_xml(strip_tags(tail)).lstrip()
-    a = "".join(c for c in reversed(left) if c.isalpha() or c in "\u2019'")
-    b = right.split()[0] if right.split() else ""
-    b = b.strip("\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?")
-    if not a or not b:
+def _welds(head: str, tail: str, vocab: Collection[str] | None) -> bool:
+    """Tell whether a caption row's end hyphen closes a word broken there.
+
+    The caption is one statement broken at the measure, so its row-end
+    hyphen is decided exactly as body text's is (`resolve.hyphens.decide`):
+    a word the paper prints whole, or no evidence either way, is mended; a
+    compound the paper prints with its hyphen keeps it. Markup and XML
+    entities are read through, so a bold row ending '<strong>CON-</strong>'
+    is weighed on its text.
+
+    Args:
+        head: The row so far, markup included, ending in the hyphen.
+        tail: The next row, markup included.
+        vocab: The paper's word counts (`geometry.learn_vocabulary`).
+
+    Returns:
+        True when the hyphen is the line's and the rows weld into one word;
+        False when it is the word's own, or either row has no text.
+    """
+    head_text = unescape_xml(strip_tags(head)).rstrip()
+    tail_text = unescape_xml(strip_tags(tail)).strip()
+    if not head_text or not tail_text:
         return False
-    left_word = "".join(reversed(a))
-    if (left_word + b).lower() in vocab:
-        return True                      # printed unbroken somewhere
-    # …and where the document says nothing either way, the CAPTION's own
-    # setting decides: it is one statement broken at the measure, so a
-    # hyphen at the end of a row is a break unless the document prints that
-    # compound WITH its hyphen ('natural-born' survives; 'DE-' / 'PARTMENT'
-    # does not, and this short per curiam never prints 'department' again).
-    return f"{left_word}-{b}".lower() not in vocab
+    last_token = head_text.rsplit(maxsplit=1)[-1]
+    return decide(last_token, tail_text, vocab) == "join"
 
 
 def _is_origin_opener(text: str) -> bool:
