@@ -23,6 +23,7 @@ from ..audit import strip_tags, unescape_xml
 from ..profile import CourtProfile
 from ..resolve.bylines import BylineGrammar
 from ..resolve.evidence import NOTHING, decider
+from ..resolve.footnotes import line_markup
 from ..resolve.furniture import head_band_rows
 from ..resolve.headmatter import (_hm_line, _is_banner_row, _is_origin_row,
                                   looks_like_docket)
@@ -31,6 +32,9 @@ from . import register
 
 if TYPE_CHECKING:
     from collections.abc import Collection
+
+    from ..pdfio.model import Line
+    from ..resolve.hyphens import Break
 
 register(CourtProfile(
     "scotus", "Supreme Court of the United States",
@@ -314,15 +318,19 @@ _ORIGIN_OPENERS = ("on writ of certiorari", "on petition for", "on appeal",
                    "appeals from", "on request for", "on the application")
 
 
-def _welds(head: str, tail: str, vocab: Collection[str] | None) -> bool:
-    """Tell whether a caption row's end hyphen closes a word broken there.
+def _caption_break(
+    head: str,
+    tail: str,
+    vocab: Collection[str] | None,
+) -> Break:
+    """Decide what a caption row's end hyphen is.
 
     The caption is one statement broken at the measure, so its row-end
     hyphen is decided exactly as body text's is (`resolve.hyphens.decide`):
-    a word the paper prints whole, or no evidence either way, is mended; a
-    compound the paper prints with its hyphen keeps it. Markup and XML
-    entities are read through, so a bold row ending '<strong>CON-</strong>'
-    is weighed on its text.
+    a word the paper prints whole, or no evidence either way, drops it
+    ('ALABAMA DE-' / 'PARTMENT'); a compound or a second name keeps it
+    ('THYSSEN-' / 'BORNEMISZA'). Markup and XML entities are read through,
+    so a bold row ending '<strong>CON-</strong>' is weighed on its text.
 
     Args:
         head: The row so far, markup included, ending in the hyphen.
@@ -330,15 +338,16 @@ def _welds(head: str, tail: str, vocab: Collection[str] | None) -> bool:
         vocab: The paper's word counts (`geometry.learn_vocabulary`).
 
     Returns:
-        True when the hyphen is the line's and the rows weld into one word;
-        False when it is the word's own, or either row has no text.
+        'join' to drop the hyphen and weld the rows, 'keep' to weld them
+        with the hyphen, 'space' to join them with a space: a suspended
+        hyphen, or a row with no text.
     """
     head_text = unescape_xml(strip_tags(head)).rstrip()
     tail_text = unescape_xml(strip_tags(tail)).strip()
     if not head_text or not tail_text:
-        return False
+        return "space"
     last_token = head_text.rsplit(maxsplit=1)[-1]
-    return decide(last_token, tail_text, vocab) == "join"
+    return decide(last_token, tail_text, vocab)
 
 
 def _is_origin_opener(text: str) -> bool:
@@ -562,27 +571,37 @@ def read_headmatter_scotus(model, geom, **_):
                 and 0 <= line.top - prev.top
                 <= _WRAP_LEAD * (line.size or 11.0))
 
-    def _merge(line, item):
-        """A runover merges its TEXT and its PROVENANCE both — a line whose
-        id is dropped from the row it joined is consumed and unplaced, and
+    def _merge(line: Line, item: m.HmLine) -> None:
+        """Merge a runover row into the caption row it continues.
+
+        The row's text and its provenance are merged both: a line whose id
+        is dropped from the row it joined is consumed and unplaced, and
         comes back as residual content.
 
-        A row broken ON A HYPHEN is one word split at the measure ('ALABAMA
-        DE-' / 'PARTMENT OF CORRECTIONS'), and the DOCUMENT'S OWN VOCABULARY
-        proves it: 'department' is printed unbroken elsewhere, while a real
-        compound ('natural-born') is printed WITH its hyphen. Welding without
-        that proof would make 'ANTI-' / 'TERRORISM' into one word.
+        A row broken on a hyphen is welded as `_caption_break` decides: a
+        word split at the measure loses the hyphen ('ALABAMA DE-' /
+        'PARTMENT OF CORRECTIONS'), a compound or a second name keeps it
+        with no space ('THYSSEN-' / 'BORNEMISZA'), and only a suspended
+        hyphen, or a row that does not end on one, is followed by a space.
+
+        Args:
+            line: The runover row.
+            item: The caption row it continues, updated in place.
         """
-        from ..resolve.footnotes import line_markup
-        add = line_markup(line).strip()
-        if add:
+        text = line_markup(line).strip()
+        if text:
             head = item.text.rstrip()
-            if head.endswith("-") and _welds(head, add, vocab):
-                item.text = head[:-1] + add
-            else:
-                item.text = head + " " + add
-        item.prov = m.Prov(cover.number,
-                           tuple(item.prov.line_ids) + (line.id,))
+            hyphen_break = (
+                _caption_break(head, text, vocab)
+                if head.endswith("-")
+                else "space"
+            )
+            if hyphen_break == "join":
+                head = head[:-1]
+            separator = " " if hyphen_break == "space" else ""
+            item.text = f"{head}{separator}{text}"
+        line_ids = (*item.prov.line_ids, line.id)
+        item.prov = m.Prov(cover.number, line_ids)
         consumed.add(line.id)
 
     # A READER THAT CLAIMS A REGION INHERITS ITS FURNITURE. Above the
