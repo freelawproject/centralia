@@ -309,13 +309,15 @@ def _panel_names(text: str) -> list:
     return names
 
 
-def _sides(rows: list):
+def _sides(rows: list, vocab: Collection[str] | None = None):
     """The two party names either side of the pivot.
 
     Built from the party NAMES, never by joining the caption wholesale —
     the status labels, the joiners and the pivot are apparatus, not names.
     A party that wraps over rows is joined back together, because cit sets
-    a forty-name roll of exporters in a column two inches wide."""
+    a forty-name roll of exporters in a column two inches wide; a name
+    broken on a hyphen is mended with the document's words (``vocab``), as
+    the rest of the headmatter is."""
     left: list = []
     right: list = []
     side = left
@@ -341,7 +343,7 @@ def _sides(rows: list):
             return ""
         # The FIRST party named is the side's name; the rest of the roll is
         # the other producers joined into the same case.
-        text = _join(rows_)
+        text = _join(rows_, vocab)
         head = text[:120]
         cut = 0
         while True:
@@ -892,7 +894,7 @@ def read_headmatter_cit(model, geom, **_):
         crit["citation"] = slip[0]
     if caption_rows:
         crit["caption"] = caption_rows
-        first, second = _sides(caption_rows)
+        first, second = _sides(caption_rows, vocab)
         if first and second:
             crit["parties"] = [first, second]
             crit["case_name"] = f"{first} v. {second}"
