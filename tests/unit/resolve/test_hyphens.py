@@ -73,6 +73,12 @@ class TestDecideDocumentWords:
         text = "tered-down approach to equity."
         assert decide("wa-", text, vocab) == "join"
 
+    def test_reads_a_word_through_its_footnote_mark(self) -> None:
+        """United States v. Wooden (ca7): 'methampheta-' / 'mine.' + note 7."""
+        vocab = Counter({"methamphetamine": 124})
+        text = "mine.<footnotemark>7</footnotemark>"
+        assert decide("dl-methampheta-", text, vocab) == "join"
+
     def test_counts_a_plain_set_once(self) -> None:
         """Vidal v. Elster: a set of words is evidence too ('amendment')."""
         text = "ment.  Pp. 3\u201322."
@@ -130,6 +136,11 @@ class TestDecideCompoundsAndDefault:
         """FDA v. Alliance for Hippocratic Medicine: 'in a so-' / 'called'."""
         text = "called healthcare desert, where"
         assert decide("so-", text, NO_EVIDENCE) == "keep"
+
+    def test_keeps_a_listed_compound_before_a_footnote_mark(self) -> None:
+        """United States v. Crow (ca10): 'cross-' / 'examining.' + note 2."""
+        text = "examining.<footnotemark>2</footnotemark>"
+        assert decide("cross-", text, NO_EVIDENCE) == "keep"
 
     def test_joins_without_evidence(self) -> None:
         """Vidal v. Elster: 'The names clause ex-' / 'cludes from'."""
