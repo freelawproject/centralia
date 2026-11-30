@@ -26,6 +26,37 @@ from .hyphens import mend
 from .segments import Segment, Segmenter
 
 
+def _fold_broken_emphasis(previous: str, text: str) -> tuple[str, str]:
+    """Fold an emphasized word broken at a line end back into one run.
+
+    The broken word closes its run on the hyphen and reopens it on the next
+    line or page. Folding the pair leaves the hyphen at the end of
+    `previous`, so the break is seen and the word mended like any other.
+
+    Args:
+        previous: The joined markup so far.
+        text: The next line's markup.
+
+    Returns:
+        `previous` and `text`, without the closing and reopening tags when
+        they fold; unchanged otherwise.
+
+    Examples:
+        >>> _fold_broken_emphasis("Kateland R. Jack-</em>", "<em>son, </em>")
+        ('Kateland R. Jack-', 'son, </em>')
+        >>> _fold_broken_emphasis("<em>v. Da-</em>", "<em>vis</em>, 130 F.")
+        ('<em>v. Da-', 'vis</em>, 130 F.')
+        >>> _fold_broken_emphasis("the <em>pre-</em>", "and post-trial")
+        ('the <em>pre-</em>', 'and post-trial')
+    """
+    broken_emphasis = re.compile(r"-</(em|i|b|strong|u)>$")
+    closing = broken_emphasis.search(previous)
+    opening = f"<{closing.group(1)}>" if closing else None
+    if opening is None or not text.startswith(opening):
+        return previous, text
+    return previous[: closing.start() + 1], text[len(opening) :]
+
+
 def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
     """Join a paragraph's wrapped lines into one string of inline markup.
 
@@ -43,10 +74,6 @@ def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
         The joined markup, with a `<pagenumber/>` marker wherever the
         paragraph crosses a page turn.
     """
-    # The closing tag an italic (or bold, underlined) word broken at the
-    # margin ends its line on: 'Kateland R. Jack-</em>'.
-    broken_emphasis = re.compile(r"-</(em|i|b|strong|u)>$")
-
     def page_turn_marker(page: int, previous_page: int | None) -> str:
         """Mark a page turn that falls inside the paragraph.
 
@@ -66,29 +93,6 @@ def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
             return ""
         return f'<pagenumber value="{page}"/>'
 
-    def fold_broken_emphasis(previous: str, text: str) -> tuple[str, str]:
-        """Fold an emphasized word broken at the margin back into one run.
-
-        The word closes its run on the hyphen and reopens it on the next
-        line ('Kateland R. Jack-</em>' / '<em>son, </em>…' — the scotus
-        preliminary print's counsel list, where every name is italic).
-        Folding the pair leaves the hyphen at the end of `previous`, so the
-        break is seen and the word mended like any other.
-
-        Args:
-            previous: The joined markup so far.
-            text: The next line's markup.
-
-        Returns:
-            `previous` and `text`, without the closing and reopening tags
-            when they fold; unchanged otherwise.
-        """
-        closing = broken_emphasis.search(previous)
-        opening = f"<{closing.group(1)}>" if closing else None
-        if opening is None or not text.startswith(opening):
-            return previous, text
-        return previous[: closing.start() + 1], text[len(opening) :]
-
     parts: list[str] = []
     previous_page = None
     for line in lines:
@@ -100,7 +104,7 @@ def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
         marker = page_turn_marker(line.page, previous_page)
         previous_page = line.page
         if parts:
-            parts[-1], text = fold_broken_emphasis(parts[-1], text)
+            parts[-1], text = _fold_broken_emphasis(parts[-1], text)
             mended = mend(parts[-1], text, vocab, marker)
             if mended is not None:
                 parts[-1] = mended
@@ -2656,7 +2660,9 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
             reorganization', where v1 sets '... plans 5 of ...' (bap1
             banco_popular, and ~62k times across the corpus). A seam on a
             line-end hyphen is mended by `hyphens.mend`, the marker sitting
-            at the break.
+            at the break; an emphasized word broken there is folded back
+            into one run first ('<em>Da-</em>' / '<em>vis</em>'), as `_join`
+            does within a paragraph.
 
             Args:
                 blocks: A writing's blocks, in reading order.
@@ -2673,6 +2679,9 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
 
                     'the ac-' + 'tivity was lawful.'
                     -> 'the ac<pagenumber value="2"/>tivity was lawful.'
+
+                    '<em>v. Da-</em>' + '<em>vis</em>, 130 F.'
+                    -> '<em>v. Da<pagenumber value="2"/>vis</em>, 130 F.'
 
                     'It is affirmed.' + 'and costs ...'   -> kept apart
                     'held that' + 'The statute ...'       -> kept apart
@@ -2722,6 +2731,7 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                     if block.prov.page != tail_pages[-1]
                     else ""
                 )
+                head, tail = _fold_broken_emphasis(head, tail)
                 text = mend(head, tail, vocab, page_marker)
                 if text is None:
                     marker_space = " " if page_marker else ""
