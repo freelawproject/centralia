@@ -129,6 +129,17 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
           or 'La-' keeps the hyphen today: 'Gannett Co. v. De-' /
           'Pasquale' (Villarreal v. Texas), 'Siegel v. Le-' / 'Pore'
           (ca11), 'William La-' / 'Marca' (SCOTUS).
+        * Tell a break inside a chain's first word from a break at the
+          chain's own hyphen. With no evidence, any hyphen in the next token
+          keeps the break: 'Ar-' / 'kansas-Best', 'prefer-' / 'ence-based'
+          and 'sus-' / 'picious-timing' keep their line hyphen (about 7 of
+          70 such breaks in 560 SCOTUS and circuit papers). Requiring the
+          paper to print the token's first part on its own ('of', 'year',
+          but never 'kansas' or 'ence') would keep 'out-' / 'of-state'.
+        * Let a particle close a word as well as a compound. 'there-' /
+          'in', 'here-' / 'by' and 'where-' / 'of' keep the hyphen when the
+          paper never prints 'therein', 'hereby' or 'whereof' whole; no such
+          break was found in 560 SCOTUS and circuit papers.
 
     Examples:
         >>> decide("ac-", "tivity was lawful.", None)
