@@ -86,6 +86,7 @@ core can hand it back to open the writing.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
 from ..geometry import learn_vocabulary, line_alignment
@@ -94,7 +95,11 @@ from ..resolve.bylines import BylineGrammar, BylineParser
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.footnotes import FOOTNOTE_LABEL_CHARS, line_markup
 from ..resolve.furniture import FurnitureFinder
+from ..resolve.hyphens import mend
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 # cit is one judge signing in prose with a TITLE-CASE surname — 'Barnett,
 # Chief Judge:', 'Choe-Groves, Judge:' — and the opinion's first sentence
@@ -220,39 +225,39 @@ def _is_banner(text: str) -> bool:
     return _norm(text).lower().rstrip(".") in _BANNER
 
 
-def _join(texts, vocab: set | None = None) -> str:
+def _join(rows: list[str], vocab: Collection[str] | None = None) -> str:
     """Join the rows of one band the way the page reads it.
 
-    cit justifies its appearances and breaks on a hyphen at the row end;
-    which hyphen it is cannot be seen in the row, so the DOCUMENT'S OWN
-    VOCABULARY decides — the same discriminator core uses to join a wrapped
-    paragraph, so the criteria and the rendered body cannot disagree about
-    a broken word."""
-    out = ""
-    for piece in texts:
-        piece = _norm(piece)
-        if not piece:
-            continue
-        if not out:
-            out = piece
-            continue
-        if out.endswith(("-", "–", "—")):
-            if vocab:
-                word = []
-                for ch in reversed(out[:-1]):
-                    if ch.isalpha() or ch in "’'":
-                        word.append(ch)
-                    else:
-                        break
-                head = piece.split()[0].strip(
-                    "“”\"'’‘()[]{}.,;:!?")
-                if word and ("".join(reversed(word)) + head).lower() in vocab:
-                    out = out[:-1] + piece
-                    continue
-            out += piece
+    cit justifies its appearances and breaks on a hyphen at the row end,
+    and which hyphen it is cannot be seen in the row: the line's
+    ('Tallahas-' / 'see') or the word's ('The Inter-' / 'Global'). So
+    `resolve.hyphens` decides, the same rule core uses to join a wrapped
+    paragraph, and the criteria and the rendered body cannot disagree
+    about a broken word. A row that ends on an en or em dash welds onto
+    the next with no space; any other rows are joined with a space, and
+    blank rows are skipped.
+
+    Args:
+        rows: The band's rows, top to bottom, as the page prints them.
+        vocab: The document's words (see `resolve.hyphens.decide`).
+
+    Returns:
+        The band as one line of text; empty when every row is blank.
+    """
+    row_end_dashes = ("\u2013", "\u2014")
+    texts = [text for text in map(_norm, rows) if text]
+    if not texts:
+        return ""
+    joined = texts[0]
+    for text in texts[1:]:
+        if joined.endswith("-"):
+            mended = mend(joined, text, vocab)
+            joined = f"{joined} {text}" if mended is None else mended
+        elif joined.endswith(row_end_dashes):
+            joined += text
         else:
-            out += " " + piece
-    return out
+            joined += f" {text}"
+    return joined
 
 
 def _ends_sentence(text: str) -> bool:
@@ -304,13 +309,15 @@ def _panel_names(text: str) -> list:
     return names
 
 
-def _sides(rows: list):
+def _sides(rows: list, vocab: Collection[str] | None = None):
     """The two party names either side of the pivot.
 
     Built from the party NAMES, never by joining the caption wholesale —
     the status labels, the joiners and the pivot are apparatus, not names.
     A party that wraps over rows is joined back together, because cit sets
-    a forty-name roll of exporters in a column two inches wide."""
+    a forty-name roll of exporters in a column two inches wide; a name
+    broken on a hyphen is mended with the document's words (``vocab``), as
+    the rest of the headmatter is."""
     left: list = []
     right: list = []
     side = left
@@ -336,7 +343,7 @@ def _sides(rows: list):
             return ""
         # The FIRST party named is the side's name; the rest of the roll is
         # the other producers joined into the same case.
-        text = _join(rows_)
+        text = _join(rows_, vocab)
         head = text[:120]
         cut = 0
         while True:
@@ -887,7 +894,7 @@ def read_headmatter_cit(model, geom, **_):
         crit["citation"] = slip[0]
     if caption_rows:
         crit["caption"] = caption_rows
-        first, second = _sides(caption_rows)
+        first, second = _sides(caption_rows, vocab)
         if first and second:
             crit["parties"] = [first, second]
             crit["case_name"] = f"{first} v. {second}"

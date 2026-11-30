@@ -82,6 +82,7 @@ is not re-derived here.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
 from ..geometry import learn_vocabulary
@@ -90,7 +91,11 @@ from ..resolve.bylines import BylineGrammar
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.footnotes import line_markup
 from ..resolve.furniture import FurnitureFinder
+from ..resolve.hyphens import mend
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 OLC = register(CourtProfile(
     "olc", "Office of Legal Counsel, U.S. Department of Justice",
@@ -141,9 +146,6 @@ _OFFICE = re.compile(r"^Office of Legal Counsel$")
 # (32 of 32 records, from page 2 on). Both are furniture and stay Dropped —
 # they are READ, never claimed.
 _CITE_HEAD = re.compile(r"^\d+\s+Op\.\s*O\.L\.C\.\s")
-# A SUSPENDED COMPOUND resuming after a line break: a bare connective and a
-# word that carries its own hyphen ('and sex-based', 'or sex-neutral').
-_SUSPENDED = re.compile(r"^(?:and|or|nor|to)\s+\S*[a-z]-[a-z]", re.I)
 
 
 def _norm(text: str) -> str:
@@ -203,60 +205,49 @@ class _Ctx:
         self.items.append(self._row(group, role, align))
         self.consumed.update(l.id for l in group)
 
-    def emit_flow(self, lines: list, role: str, vocab=None) -> None:
-        """One PARAGRAPH of the headnote, set as the page sets it: its rows
-        joined into the sentence they are, its every line id carried. A
-        merge that keeps the text and drops the provenance is the same
-        unaccounted line as a row nobody read.
+    def emit_flow(
+        self,
+        lines: list,
+        role: str,
+        vocab: Collection[str] | None = None,
+    ) -> None:
+        """Emit one paragraph of the headnote, set as the page sets it.
 
-        THE HEADNOTE IS JUSTIFIED PROSE and breaks words at the measure
+        The paragraph's rows are joined into the sentence they are, and
+        its every line id is carried. A merge that keeps the text and
+        drops the provenance is the same unaccounted line as a row nobody
+        read.
+
+        The headnote is justified prose and breaks words at the measure
         ('identi-' / 'fied'), so the wrap is joined the way core joins a
-        wrapped paragraph: the DOCUMENT'S OWN VOCABULARY decides whether the
-        hyphen was the word's or the break's, and unproved the hyphen stays
-        and the wrap WELDS. A hyphen that earns a space is the defect the
-        `hyph` metric counts, and the criteria and the body must never
-        disagree about a broken word."""
+        wrapped paragraph (`resolve.hyphens`): the word's hyphen welds,
+        the break's is dropped, and only a suspended hyphen ('race- and
+        sex-based') keeps its space. A hyphen that earns any other space
+        is the defect the `hyph` metric counts, and the criteria and the
+        body must never disagree about a broken word. A row that ends on
+        an en or em dash welds onto the next with no space.
+
+        Args:
+            lines: The paragraph's lines, top to bottom.
+            role: The role of the emitted row ('summary').
+            vocab: The document's words (see `resolve.hyphens.decide`).
+        """
         if not lines:
             return
-        parts: list[str] = []
-        for line in lines:
-            piece = line_markup(line).strip()
-            if not piece:
-                continue
-            if parts and parts[-1].endswith(("-", "\u2013", "\u2014")):
-                head = parts[-1]
-                if vocab:
-                    word = []
-                    for ch in reversed(head[:-1]):
-                        if ch.isalpha() or ch in "\u2019'":
-                            word.append(ch)
-                        else:
-                            break
-                    first = piece.split()[0].strip(
-                        "\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?")
-                    if word and ("".join(reversed(word))
-                                 + first).lower() in vocab:
-                        parts[-1] = head[:-1] + piece
-                        continue
-                # A SUSPENDED COMPOUND keeps its space. 'race- and
-                # sex-based' breaks after 'race-' and the hyphen is not a
-                # word break at all — it stands in for the second half of a
-                # compound the connective is about to complete. The shape is
-                # closed and unmistakable: a bare connective followed by a
-                # word that is ITSELF hyphenated ('and sex-based', 'or
-                # sex-neutral'), which no ordinary line-break hyphen can
-                # produce (a broken 'day-to-day' resumes 'to-day', with no
-                # space after the connective). Welded, the headnote read
-                # 'race-and sex-based' in department_of_agriculture.
-                if _SUSPENDED.match(piece):
-                    parts.append(piece)
-                    continue
-                parts[-1] = head + piece
-                continue
-            parts.append(piece)
-        self.items.append(
-            self._row(lines, role, m.Align.LEFT, joined=" ".join(parts)))
-        self.consumed.update(l.id for l in lines)
+        row_end_dashes = ("\u2013", "\u2014")
+        markups = (line_markup(line).strip() for line in lines)
+        texts = [text for text in markups if text]
+        joined = texts[0] if texts else ""
+        for text in texts[1:]:
+            if joined.endswith("-"):
+                mended = mend(joined, text, vocab)
+                joined = f"{joined} {text}" if mended is None else mended
+            elif joined.endswith(row_end_dashes):
+                joined += text
+            else:
+                joined += f" {text}"
+        self.items.append(self._row(lines, role, m.Align.LEFT, joined=joined))
+        self.consumed.update(line.id for line in lines)
 
     def sign_row(self, group: list) -> None:
         """One printed row of the closing band. Not `emit`: it closes the

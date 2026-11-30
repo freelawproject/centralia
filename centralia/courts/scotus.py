@@ -16,15 +16,25 @@ opinion prints again at its own head, so the cover's copy is superfluous.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
+from ..audit import strip_tags, unescape_xml
 from ..profile import CourtProfile
 from ..resolve.bylines import BylineGrammar
 from ..resolve.evidence import NOTHING, decider
+from ..resolve.footnotes import line_markup
 from ..resolve.furniture import head_band_rows
 from ..resolve.headmatter import (_hm_line, _is_banner_row, _is_origin_row,
                                   looks_like_docket)
+from ..resolve.hyphens import decide
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
+    from ..pdfio.model import Line
+    from ..resolve.hyphens import Break
 
 register(CourtProfile(
     "scotus", "Supreme Court of the United States",
@@ -308,26 +318,36 @@ _ORIGIN_OPENERS = ("on writ of certiorari", "on petition for", "on appeal",
                    "appeals from", "on request for", "on the application")
 
 
-def _welds(head: str, tail: str, vocab: set) -> bool:
-    """Does the hyphen at the end of ``head`` close a word broken at the
-    measure? Only the document's own word list can say."""
-    from ..audit import strip_tags, unescape_xml
-    left = unescape_xml(strip_tags(head)).rstrip()[:-1]
-    right = unescape_xml(strip_tags(tail)).lstrip()
-    a = "".join(c for c in reversed(left) if c.isalpha() or c in "\u2019'")
-    b = right.split()[0] if right.split() else ""
-    b = b.strip("\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?")
-    if not a or not b:
-        return False
-    left_word = "".join(reversed(a))
-    if (left_word + b).lower() in vocab:
-        return True                      # printed unbroken somewhere
-    # …and where the document says nothing either way, the CAPTION's own
-    # setting decides: it is one statement broken at the measure, so a
-    # hyphen at the end of a row is a break unless the document prints that
-    # compound WITH its hyphen ('natural-born' survives; 'DE-' / 'PARTMENT'
-    # does not, and this short per curiam never prints 'department' again).
-    return f"{left_word}-{b}".lower() not in vocab
+def _caption_break(
+    head: str,
+    tail: str,
+    vocab: Collection[str] | None,
+) -> Break:
+    """Decide what a caption row's end hyphen is.
+
+    The caption is one statement broken at the measure, so its row-end
+    hyphen is decided exactly as body text's is (`resolve.hyphens.decide`):
+    a word the paper prints whole, or no evidence either way, drops it
+    ('ALABAMA DE-' / 'PARTMENT'); a compound or a second name keeps it
+    ('THYSSEN-' / 'BORNEMISZA'). Markup and XML entities are read through,
+    so a bold row ending '<strong>CON-</strong>' is weighed on its text.
+
+    Args:
+        head: The row so far, markup included, ending in the hyphen.
+        tail: The next row, markup included.
+        vocab: The paper's word counts (`geometry.learn_vocabulary`).
+
+    Returns:
+        'join' to drop the hyphen and weld the rows, 'keep' to weld them
+        with the hyphen, 'space' to join them with a space: a suspended
+        hyphen, or a row with no text.
+    """
+    head_text = unescape_xml(strip_tags(head)).rstrip()
+    tail_text = unescape_xml(strip_tags(tail)).strip()
+    if not head_text or not tail_text:
+        return "space"
+    last_token = head_text.rsplit(maxsplit=1)[-1]
+    return decide(last_token, tail_text, vocab)
 
 
 def _is_origin_opener(text: str) -> bool:
@@ -551,27 +571,37 @@ def read_headmatter_scotus(model, geom, **_):
                 and 0 <= line.top - prev.top
                 <= _WRAP_LEAD * (line.size or 11.0))
 
-    def _merge(line, item):
-        """A runover merges its TEXT and its PROVENANCE both — a line whose
-        id is dropped from the row it joined is consumed and unplaced, and
+    def _merge(line: Line, item: m.HmLine) -> None:
+        """Merge a runover row into the caption row it continues.
+
+        The row's text and its provenance are merged both: a line whose id
+        is dropped from the row it joined is consumed and unplaced, and
         comes back as residual content.
 
-        A row broken ON A HYPHEN is one word split at the measure ('ALABAMA
-        DE-' / 'PARTMENT OF CORRECTIONS'), and the DOCUMENT'S OWN VOCABULARY
-        proves it: 'department' is printed unbroken elsewhere, while a real
-        compound ('natural-born') is printed WITH its hyphen. Welding without
-        that proof would make 'ANTI-' / 'TERRORISM' into one word.
+        A row broken on a hyphen is welded as `_caption_break` decides: a
+        word split at the measure loses the hyphen ('ALABAMA DE-' /
+        'PARTMENT OF CORRECTIONS'), a compound or a second name keeps it
+        with no space ('THYSSEN-' / 'BORNEMISZA'), and only a suspended
+        hyphen, or a row that does not end on one, is followed by a space.
+
+        Args:
+            line: The runover row.
+            item: The caption row it continues, updated in place.
         """
-        from ..resolve.footnotes import line_markup
-        add = line_markup(line).strip()
-        if add:
+        text = line_markup(line).strip()
+        if text:
             head = item.text.rstrip()
-            if head.endswith("-") and _welds(head, add, vocab):
-                item.text = head[:-1] + add
-            else:
-                item.text = head + " " + add
-        item.prov = m.Prov(cover.number,
-                           tuple(item.prov.line_ids) + (line.id,))
+            hyphen_break = (
+                _caption_break(head, text, vocab)
+                if head.endswith("-")
+                else "space"
+            )
+            if hyphen_break == "join":
+                head = head[:-1]
+            separator = " " if hyphen_break == "space" else ""
+            item.text = f"{head}{separator}{text}"
+        line_ids = (*item.prov.line_ids, line.id)
+        item.prov = m.Prov(cover.number, line_ids)
         consumed.add(line.id)
 
     # A READER THAT CLAIMS A REGION INHERITS ITS FURNITURE. Above the
