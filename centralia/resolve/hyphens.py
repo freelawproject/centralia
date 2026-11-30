@@ -78,6 +78,9 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
     document's own words, the shape of the break, the corpus's compounds,
     and otherwise a join. Markup is ignored, and so is the punctuation at
     the words' edges (quotes, brackets, sentence marks, footnote symbols).
+    A footnote mark is ignored with its number: 'cross-' /
+    'examining.<footnotemark>2</footnotemark>' is weighed as 'examining',
+    never as 'examining.2', which no count or compound could match.
 
     The broken word is the run of letters (and apostrophes) before the
     hyphen, and the next line's first token up to its own hyphen: in
@@ -139,6 +142,7 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
         >>> decide("well-", "established rule", None)
         'keep'
     """
+    footnote_mark = re.compile(r"<footnotemark\b[^>]*>.*?</footnotemark>")
     markup_tag = re.compile(r"<[^>]*>")
     edge_punctuation = (
         "\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?*\u2020\u2021\u00a7\u00b6"
@@ -167,8 +171,9 @@ def decide(left: str, text: str, vocab: Collection[str] | None) -> Break:
             return vocab[word]
         return int(word in vocab)
 
-    left_token = markup_tag.sub("", left).lstrip(edge_punctuation)
-    text = markup_tag.sub("", text).strip()
+    left = markup_tag.sub("", footnote_mark.sub("", left))
+    left_token = left.lstrip(edge_punctuation)
+    text = markup_tag.sub("", footnote_mark.sub("", text)).strip()
     right_token = text.split()[0].strip(edge_punctuation) if text else ""
     if (
         not left_token.endswith("-")
