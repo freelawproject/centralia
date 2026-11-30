@@ -72,6 +72,7 @@ of its own and the caption loses its order.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
 from ..geometry import learn_vocabulary, line_alignment
@@ -80,7 +81,11 @@ from ..resolve.bylines import BylineGrammar, BylineParser
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.footnotes import FOOTNOTE_LABEL_CHARS, line_markup
 from ..resolve.furniture import FurnitureFinder
+from ..resolve.hyphens import mend
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 CAVC = register(CourtProfile(
     "cavc", "United States Court of Appeals for Veterans Claims",
@@ -203,34 +208,38 @@ def _markup(row: list) -> str:
     return text
 
 
-def _join(texts: list, vocab: set | None = None) -> str:
-    """Join a band's rows the way the page reads. A row broken on a hyphen
-    is welded only when the DOCUMENT'S OWN VOCABULARY proves the word."""
-    out = ""
-    for piece in texts:
-        piece = _norm(piece)
-        if not piece:
-            continue
-        if not out:
-            out = piece
-            continue
-        if out.endswith(("-", "–", "—")):
-            if vocab:
-                word = []
-                for ch in reversed(out[:-1]):
-                    if ch.isalpha() or ch in "’'":
-                        word.append(ch)
-                    else:
-                        break
-                head = piece.split()[0].strip(
-                    "“”\"'’‘()[]{}.,;:!?")
-                if word and ("".join(reversed(word)) + head).lower() in vocab:
-                    out = out[:-1] + piece
-                    continue
-            out += piece
+def _join(rows: list[str], vocab: Collection[str] | None = None) -> str:
+    """Join the rows of one band the way the page reads.
+
+    A row that ends on a hyphen is mended by `resolve.hyphens`, as core
+    mends a wrapped paragraph: the line's hyphen is dropped ('Bart-' /
+    'ley'), the word's own is kept ('natural-' / 'born'), and a suspended
+    one stands before its connective ('pre-' / 'and post-trial'). A row
+    that ends on an en or em dash welds onto the next with no space
+    ('2019\u2013' / '2021'). Any other rows are joined with a space, and
+    blank rows are skipped.
+
+    Args:
+        rows: The band's rows, top to bottom, as the page prints them.
+        vocab: The document's words (see `resolve.hyphens.decide`).
+
+    Returns:
+        The band as one line of text; empty when every row is blank.
+    """
+    row_end_dashes = ("\u2013", "\u2014")
+    texts = [text for text in map(_norm, rows) if text]
+    if not texts:
+        return ""
+    joined = texts[0]
+    for text in texts[1:]:
+        if joined.endswith("-"):
+            mended = mend(joined, text, vocab)
+            joined = f"{joined} {text}" if mended is None else mended
+        elif joined.endswith(row_end_dashes):
+            joined += text
         else:
-            out += " " + piece
-    return out
+            joined += f" {text}"
+    return joined
 
 
 def _ends_sentence(text: str) -> bool:
