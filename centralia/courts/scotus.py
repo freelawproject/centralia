@@ -16,15 +16,24 @@ opinion prints again at its own head, so the cover's copy is superfluous.
 from __future__ import annotations
 
 import re
+from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from .. import model as m
+from ..pdfio.rules import TYPED_SEP_ADMIT_GLYPHS, is_typed_rule
 from ..profile import CourtProfile
 from ..resolve.bylines import BylineGrammar
-from ..resolve.evidence import NOTHING, decider
+from ..resolve.evidence import NOTHING, Evidence, decider, provider
 from ..resolve.furniture import head_band_rows
 from ..resolve.headmatter import (_hm_line, _is_banner_row, _is_origin_row,
                                   looks_like_docket)
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from ..pdfio.model import Line, PageModel
+    from ..resolve.footnotes import FootnoteZones
 
 register(CourtProfile(
     "scotus", "Supreme Court of the United States",
@@ -805,3 +814,115 @@ def unsigned_order(segs, is_byline, syl_pages=(), **_):
             break
         order.add(line.id)
     return order or NOTHING
+
+
+# --------------------------------------------------------------------------
+# footnote.separator — the typed rule over a CARRIED note tail
+# --------------------------------------------------------------------------
+# The Court types its separator ('——————', 9pt, at the body rail), and a
+# page that only FINISHES a note prints that rule over an unlabelled 9pt
+# run. Core's typed-rule step (4) admits a typed rule only over a LABELLED
+# note, and its ruleless carried-tail step (9) reads the 9pt rule line into
+# the run and then finds it too close to the body (14.7pt against 16.5) —
+# so the tail was read as body: allen_v._milligan p10 joined §2's quoted
+# text into the Court's own sentence, and jarkesy p93 set the second half
+# of n. 13 as a blockquote.
+#
+# Offered only where a note is OPEN (the previous page had a zone) and no
+# labeled note stands below the rule — that page is step 4's. Every line
+# below must be set under body size at note leading (the run's own pitch,
+# so a tail may turn its paragraph), with body text above the rule. Core
+# still corroborates the candidate. Swept on the 1,008 scotus PDFs: 159 of
+# the 162 tail pages that had no zone gain one; the rest is unchanged.
+@provider("footnote.separator", court="scotus")
+def carried_tail_typed_rule(
+    *,
+    pm: PageModel | None = None,
+    zones: FootnoteZones | None = None,
+    prev_had_zone: bool = False,
+    **_: object,
+) -> Iterator[Evidence]:
+    """Offer the typed rule that stands over a carried note tail.
+
+    A page that only finishes a note prints the Court's '——————' over an
+    unlabelled 9pt run ('some commentators, or on whether …' under
+    Jarkesy p93's rule finishes n. 13 from p92). Core still corroborates
+    the candidate this yields.
+
+    Args:
+        pm: The page whose footnote separator is being decided.
+        zones: The document's footnote-zone resolver, which carries its
+            body rail, body size and line tests.
+        prev_had_zone: Whether the previous page had a footnote zone, so
+            that a note is open to run on.
+        **_: Further context core passes to every provider.
+
+    Yields:
+        One candidate at the top of the first typed rule that stands over a
+        carried tail, or nothing.
+    """
+    min_rule_glyphs = 6  # a shorter dash run is a dash, not a rule
+    top_margin_share = 0.10  # core's step-4 floor on a continuation page
+    rail_tolerance = 4.0  # the rule sits at the body's left rail
+
+    def is_separator(line: Line) -> bool:
+        """Tell whether a line is a typed rule placed as a separator.
+
+        Args:
+            line: A text line of the page.
+
+        Returns:
+            True for a typed rule ('——————') below the top margin, at the
+            body rail, with body text above it and no labelled note (core's
+            step 4) below it.
+        """
+        text = line.plain.strip()
+        return (
+            len(text) >= min_rule_glyphs
+            and is_typed_rule(text, TYPED_SEP_ADMIT_GLYPHS)
+            and line.top > pm.height * top_margin_share
+            and abs(line.x0 - zones.body_x0) <= rail_tolerance
+            and not zones._labelled_note_after_carry(
+                pm,
+                line.top,
+                carried=True,
+            )
+            and zones._body_text_above(pm, line.top)
+        )
+
+    def is_note_tail(lines: list[Line]) -> bool:
+        """Tell whether the lines under a rule read as a carried note tail.
+
+        Args:
+            lines: The text lines below the rule, top to bottom.
+
+        Returns:
+            True when there is at least one line, every line is set under
+            body size, and every step between lines keeps note leading.
+        """
+        size_drop = 1.5  # notes are set at least this far under body size
+        single_spacing = 1.6  # note leading, in body sizes
+        # A tail may turn its own paragraph: one break at 1.5x the run's
+        # measured pitch is not body spacing.
+        paragraph_break = 1.5
+        if not lines:
+            return False
+        pitch = zones._line_pitches(lines)
+        max_step = zones.body_size * single_spacing
+        if pitch:
+            max_step = max(pitch * paragraph_break, max_step)
+        return all(
+            line.size <= zones.body_size - size_drop for line in lines
+        ) and all(
+            lower.top - upper.top <= max_step
+            for upper, lower in pairwise(lines)
+        )
+
+    if pm is None or zones is None or not prev_had_zone:
+        return
+    for line in sorted(pm.lines, key=lambda line: line.top):
+        if not is_separator(line):
+            continue
+        if is_note_tail(zones._lines_below(pm, line.top)):
+            yield Evidence("carried-tail-typed-rule", "candidate", line.top)
+            return

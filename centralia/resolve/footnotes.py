@@ -850,9 +850,11 @@ class FootnoteZones:
             return self.trace.decide(Decision(point, None, "no-zone",
                                               tuple(chain), floor_used=True))
 
-        # 0.5 — court providers: candidates only, core vetoes + corroboration
+        # 0.5 — court providers: candidates only, core vetoes + corroboration.
+        # A provider is told whether the previous page had a zone — the gate
+        # steps 8, 8.5 and 9 keep: a note must be OPEN to run on.
         for fn in providers_for("footnote.separator", self.court_id):
-            for ev in fn(pm=pm, zones=self):
+            for ev in fn(pm=pm, zones=self, prev_had_zone=prev_had_zone):
                 chain.append(ev)
                 if ev.kind != "candidate":
                     continue
