@@ -322,3 +322,47 @@ def test_ca1_cover_star_note_stays_in_the_headmatter():
     assert [f["label"] for f in notes] == ["*"]
     assert "automatically substituted for former Attorney General" \
         in notes[0]["text"]
+
+
+# --------------------------------------------------------------------------
+# a footnote that runs onto the next page under a TYPED rule
+# (notes/issues/scotus-footnote-continuation-in-body.md)
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("stem,order,label,ending,tail", [
+    # p9 -> p10: the tail used to join the Court's own sentence
+    ("9400446_20230608_opinion_allen-v-milligan", 0, "1",
+     "42 U. S. C. §1973 (1970 ed.).", "prerequisite to voting, or standard"),
+    # p92 -> p93: the tail used to come back as a blockquote in the body
+    ("10413904_20240627_opinion_sec-v-jarkesy", 2, "13",
+     "(plurality opinion).", "some commentators, or on whether"),
+])
+def test_scotus_carried_footnote_tail_stays_in_its_note(stem, order, label,
+                                                        ending, tail):
+    """SCOTUS types its separator ('——————'), and a page that only FINISHES
+    a note prints it over an unlabelled 9pt run. With no label below, that
+    page got no zone and the run was read as body text: the note stopped
+    mid-sentence and its rest landed in the writing."""
+    op = _read("scotus", stem)["opinions"][order]
+    note = next(f for f in op["footnotes"] if f["label"] == label)
+
+    assert tail in note["text"]
+    assert " ".join(note["text"].split()).endswith(ending)
+    # The writing's text closes on its notes: once there, never in the body.
+    assert op["text"].count(tail) == 1
+
+
+def test_scotus_carried_tail_provider_fires_only_on_the_tail_page():
+    """The provider's fixture pair. Allen p10 carries note 1's tail under a
+    typed rule (it must fire); p9 opens note 1 under one (a labelled note
+    is core's typed-rule step, and the provider must leave it alone)."""
+    from centralia import pipeline
+    from centralia.settings import CORPUS_ROOT
+    pdf = CORPUS_ROOT / "scotus" / "9400446_20230608_opinion_allen-v-milligan.pdf"
+    if not pdf.is_file():
+        pytest.skip(f"scotus/{pdf.stem} not in this corpus")
+    fired = {d.point: d.fired
+             for d in pipeline.extract(str(pdf), "scotus").trace.decisions}
+
+    assert fired["footnote.separator@p9"] == "typed-text-rule"
+    assert fired["footnote.separator@p10"] == "provider:carried-tail-typed-rule"
