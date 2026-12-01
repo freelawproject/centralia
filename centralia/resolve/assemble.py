@@ -412,6 +412,9 @@ def _mode_x0(lines) -> float | None:
 _LEADER_SCAN = re.compile(
     r"(?P<label>\S[^.]*?(?:\.[^.]+?)*?)\s*(?:\.[  ]?){8,}\s*"
     r"(?P<num>[0-9IVXivx]+(?:\s*[-–—]\s*[0-9IVXivx]+)?)(?=\s|$)")
+# The dot run every _LEADER_SCAN match must contain, alone. Searching for it
+# is linear; the scan itself is not (see _leader_split).
+_LEADER_RUN = re.compile(r"(?:\. ?){8}")
 _LEADER_ROW = re.compile(
     r"^(?P<label>.*?\S)\s*(?:\.[  ]?){8,}\s*"
     # The number may be a range ('3-4', '223-251') and it may be OCR'd:
@@ -440,8 +443,17 @@ def _leader_split(text: str) -> tuple[list[tuple[str, str]], str] | None:
     rows must be found before a paragraph is taken apart — prsupreme's
     quotation ellipsis matches exactly once and stays prose — and the rows
     must account for most of the text, so a sentence that merely contains a
-    leader run is never shredded."""
+    leader run is never shredded.
+
+    A PARAGRAPH WITHOUT A DOT RUN IS REFUSED BEFORE THE SCAN. The scan's label
+    may hold periods ('U. S. C.'), so on prose it retries every sentence from
+    every start: quadratic in the paragraph, and 77% of scotus's whole logic
+    stage, though no scotus paragraph carries a leader. Every scan match
+    contains an 8-dot run, so a text with none has no match, and the answer
+    is the same None the scan would reach."""
     text = " ".join((text or "").split())
+    if _LEADER_RUN.search(text) is None:
+        return None
     hits = [mm for mm in _LEADER_SCAN.finditer(text)
             if len(mm.group("num")) <= 12]
     if len(hits) < 2:
