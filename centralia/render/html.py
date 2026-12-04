@@ -176,12 +176,45 @@ table.tb { border-collapse:collapse; margin:.6em 0; max-width:100% } .tb td,.tb 
 .fn .lbl { font-weight:bold; min-width:1.4em; text-align:right }
 .fn p { text-indent:0; margin:.2em 0 }
 sup.fnmark { color:var(--accent); font-weight:bold }
+/* Page labels live in data-label, not in the text: drawn here. */
+.pg::before, .pgbreak::before { content:attr(data-label) }
 span.pg { font:600 10px system-ui,sans-serif; color:#fff; background:#b8b2c8;
           border-radius:8px; padding:0 6px; margin:0 3px; vertical-align:2px }
 span.fr { display:block; text-align:right }
 span.ctr { display:block; text-align:center }
 .sig { margin:1em 0 0 45% }
 """
+
+
+_BLOCK_TAGS = r"(?:p|div|h[1-6]|li|blockquote|tr|td|th|table|ol|ul)"
+_BLOCK_END = re.compile(
+    rf"(</{_BLOCK_TAGS}>|<br>|<hr[^>]*>)(?!\n)")
+_BLOCK_START = re.compile(rf"(?<=[^\n])(<{_BLOCK_TAGS}[\s>])")
+
+
+def block_newlines(html: str) -> str:
+    """A newline after every block-level element, for an ingest that strips
+    tags.
+
+    CourtListener indexes `strip_tags(html)`, which drops a tag without
+    leaving anything in its place, so a heading and the paragraph under it
+    were indexed as one word ('I' + 'According' -> 'IAccording') and a
+    pinpoint cite split by a page break as 'at31' (courtlistener#8455).
+    Whitespace between blocks does not change how the page renders, and every
+    other source CourtListener holds already has it.
+
+    An opening block tag gets one too: inline text right before a block
+    (a footnote's label before its note, the review render's type chip
+    before the first paragraph) glued to the block's first word otherwise
+    ('1The Board', 'majorityThe Court holds').
+    """
+    return _BLOCK_START.sub("\n\\1", _BLOCK_END.sub("\\1\n", html))
+
+
+def _pgbreak(pg: int) -> str:
+    """A page turn between blocks. The label is an attribute, not text, so
+    an ingest stripping tags never reads 'p. 2' into the prose."""
+    return f'<div class="pgbreak" data-pg="{pg}" data-label="p. {pg}"></div>'
 
 
 def _render_blocks(blocks: list, plain_paras: bool = False,
@@ -195,7 +228,7 @@ def _render_blocks(blocks: list, plain_paras: bool = False,
         pg = getattr(getattr(b, "prov", None), "page", None)
         attr = f' data-pg="{pg}"' if pg else ""
         if pg and last_pg is not None and pg != last_pg:
-            out.append(f'<div class="pgbreak" data-pg="{pg}">p. {pg}</div>')
+            out.append(_pgbreak(pg))
         if pg:
             last_pg = pg
         match b:
@@ -248,7 +281,7 @@ def _render_endmatter(blocks: list) -> str:
     for b in blocks:
         pg = getattr(getattr(b, "prov", None), "page", None)
         if pg and last_pg is not None and pg != last_pg:
-            out.append(f'<div class="pgbreak" data-pg="{pg}">p. {pg}</div>')
+            out.append(_pgbreak(pg))
         if pg:
             last_pg = pg
         text = getattr(b, "text", None)
@@ -398,7 +431,7 @@ def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "") -> str:
         _block_texts([*op.blocks, *op.signature]) + _hm_texts(op.caption))
     parts.append(_render_footnotes(op.footnotes, fn_ns=ns, seen=seen))
     parts.append("</div>")
-    return "".join(parts)
+    return block_newlines("".join(parts))
 
 
 def opinion_text(op: m.Opinion) -> str:
@@ -461,7 +494,7 @@ def render_body(doc: m.Document) -> str:
             raise ValueError(
                 f"render_body: unhandled section style {spec.html!r} for "
                 f"{spec.name!r} — it would be dropped in silence")
-    return "".join(parts)
+    return block_newlines("".join(parts))
 
 
 def _render_removed(doc: m.Document) -> str:

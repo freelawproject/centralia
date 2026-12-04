@@ -115,8 +115,9 @@ def test_the_body_render_drops_no_section(sample_doc):
     cover and the appearances vanished from the body HTML. It now raises on an
     unknown style instead of falling through."""
     from centralia.render import render_body, render_headmatter
+    from centralia.render.html import block_newlines
     body = render_body(sample_doc)
-    hm = render_headmatter(sample_doc)
+    hm = block_newlines(render_headmatter(sample_doc))
     if hm.strip():
         assert hm in body, "the headmatter is missing from the body render"
 
