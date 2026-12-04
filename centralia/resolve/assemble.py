@@ -12,12 +12,14 @@ from __future__ import annotations
 import re
 
 from dataclasses import dataclass, field
+from itertools import chain, repeat
 
 from .. import model as m
 from ..geometry import DocGeometry
 from ..pdfio.model import Line
-from .bylines import (_DELIVER_VERBS, BylineParser,
-                      conformed_signature_author, normalize_opinion_type)
+from .bylines import (_DELIVER_VERBS, Byline, BylineParser,
+                      conformed_signature_author, normalize_opinion_type,
+                      strip_trailing_mark)
 from .footnotes import (FootnoteZones, admit_flush_labels, detect_label,
                         line_marks)
 from .segments import Segment, Segmenter
@@ -1251,60 +1253,222 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 stream.append(Segment(seg.page, lines, seg.kind))
     stream = _merge_dinkus(stream)
 
-    _WRAP_TERMINALS = (".", ":", ";", "!", "?", "”", '"')
-    # Words a byline clause never ENDS on — a tail ending here is a wrap
-    # still mid-clause ('…concurring in part and concurring in'), while
-    # 'dissenting from the denial of rehearing en banc' is complete though
-    # unpunctuated.
-    _MIDCLAUSE = frozenset({"and", "or", "in", "of", "the", "with", "whom",
-                            "from", "to", "for", "a", "an", "part", "by",
-                            "joined", "join", "joins", "denial",
-                            "circuit", "district", "chief", "senior",
-                            "justice", "justices", "judge", "judges"})
+    # Nested helpers count toward C901; the loop itself stays short.
+    def _joined_byline(  # noqa: C901, RUF100
+        lines: list[Line],
+        start: int,
+        limit: int = 8,
+    ) -> tuple[Byline | None, str | None, int]:
+        """Read the byline that opens at ``lines[start]``, wrapped or not.
 
-    def _joined_byline(lines, j, limit=4):
-        """The byline opening at lines[j] — alone, or wrapped across up to
-        ``limit`` lines ('JUSTICE JACKSON, with whom JUSTICE SOTOMAYOR and' /
-        'JUSTICE KAGAN join, dissenting.' — the wrap can break on ANY word,
-        not just a hyphen or comma). A candidate that parses KINDLESS keeps
-        joining in case its kind clause wrapped ('JUSTICE KAVANAUGH,' /
-        'concurring in part…'); a kinded parse wins, and a kinded parse that
-        still ends mid-clause keeps joining for the full clause, falling
-        back to the partial if the extension never parses. Returns
-        (byline, byline_source_text, lines_consumed)."""
-        t0 = byline_text(lines[j])
-        if not t0:
+        A byline can wrap on ANY word, not just a hyphen or comma ('JUSTICE
+        JACKSON, with whom JUSTICE SOTOMAYOR and' / 'JUSTICE KAGAN join,
+        dissenting.'), so lines are joined one at a time and the text is
+        re-parsed after each join:
+
+        - A KINDLESS parse keeps joining in case its kind clause wrapped
+          ('JUSTICE KAVANAUGH,' / 'concurring in part…'). The LONGEST
+          full-line kindless parse wins: a delivered ANNOUNCEMENT wraps
+          ('…in which J. STEVEN' / 'STAFFORD, P.J., … joined.') and the
+          first-line parse severs it mid-name. An inline byline, whose
+          parse ends short of the text, never extends.
+        - A KINDED parse wins at once, unless it still ends mid-clause;
+          then the join goes on for the full clause, falling back to the
+          partial if the extension never parses.
+        - A LOWER-CASE NEXT LINE IS THE BYLINE'S RUNOVER. A writing's body
+          never opens in lower case under its byline, so an unterminated
+          byline whose next line does ('JUSTICE SOTOMAYOR, concurring in
+          part and dissenting' / 'in part.' — scotus/stanley) keeps
+          joining, though 'dissenting' alone could end a complete clause.
+          That extension is taken only when it closes on a terminal;
+          otherwise the first complete-looking partial stands.
+        - A TERMINAL UNDER A FOOTNOTE MARK STILL ENDS THE BYLINE: 'CHIEF
+          JUSTICE ROBERTS delivered the opinion of the' / 'Court, except as
+          to Part III-B-1.*' (scotus/allen_v._milligan) ends at the '.';
+          read as unterminated, the kindless parse ran on into the first
+          two body lines.
+        - PAST FOUR LINES the join continues only while the text is
+          visibly mid-clause or the next line is lower case:
+          scotus/stanley's plurality announcement runs five lines and
+          closes on 'join.', while an unterminated kindless head over
+          ordinary body text stops where the old four-line cap stopped it.
+
+        Args:
+            lines: The segment's lines, in reading order.
+            start: Index of the line the byline would open on.
+            limit: The most lines one byline may span.
+
+        Returns:
+            ``(byline, source_text, lines_consumed)``, or
+            ``(None, None, 0)`` when no byline opens at ``lines[start]``.
+        """
+        terminals = (".", ":", ";", "!", "?", "\u201d", '"')
+        # A comma or dash tail is ALWAYS mid-clause ('…joined by RESTREPO
+        # and FREEMAN,' — a joiner list of names no word-list can cover).
+        open_endings = (",", "\u2014", "\u2013", "-")
+        # Words a byline clause never ENDS on — a tail ending here is a
+        # wrap still mid-clause ('…concurring in part and concurring in'),
+        # while 'dissenting from the denial of rehearing en banc' is
+        # complete though unpunctuated.
+        midclause_words = frozenset(
+            (
+                *("and", "or", "in", "of", "the", "with", "whom"),
+                *("from", "to", "for", "a", "an", "part", "by", "denial"),
+                *("joined", "join", "joins"),
+                *("circuit", "district", "chief", "senior"),
+                *("justice", "justices", "judge", "judges"),
+            ),
+        )
+        kind_terminal = re.compile(r"[:.;]")
+        free_lines = 4  # the old cap: past it, only visible wraps
+
+        def is_closed(text: str) -> bool:
+            """Tell whether the text ends on a terminal, marked or not.
+
+            A footnote mark after the terminal ('*', a symbol font's star,
+            a number) still closes it, as `strip_trailing_mark` reads marks
+            for the parser. Digits close it only after a word's period
+            ('SELLERS, Justice.1'): after an identifier's period they are
+            the identifier ('as to Part II.E.1').
+
+            Args:
+                text: The byline text joined so far.
+
+            Returns:
+                True for 'dissenting.', 'Part III-B-1.*' and
+                'Justice.1'; False for 'Part II.E.1'.
+            """
+            bare = strip_trailing_mark(text)
+            if not bare.endswith(terminals):
+                return False
+            if not text.rstrip()[len(bare) :].strip().isdigit():
+                return True
+            word = bare.rsplit(" ", 1)[-1]
+            return word.count(".") == 1 and word[-2:-1].isalpha()
+
+        def is_midclause(text: str) -> bool:
+            """Tell whether the text visibly stops inside its clause.
+
+            Args:
+                text: The byline text joined so far.
+
+            Returns:
+                True for '…concurring in the' or '…FREEMAN,'.
+            """
+            last_word = text.rsplit(" ", 1)[-1].strip(",.:;\u2014\u2013")
+            return (
+                text.endswith(open_endings)
+                or last_word.lower() in midclause_words
+            )
+
+        def is_run_in(byline: Byline | None, text: str) -> bool:
+            """Tell whether the body runs on inline after the byline.
+
+            A run-in byline's lower-case next line is body, not runover.
+
+            Args:
+                byline: The parse of ``text``, if any.
+                text: The byline text joined so far.
+
+            Returns:
+                True when the parse ends short of the text ('WENDLANDT, J.
+                (dissenting). Because…' — mass) or its kind clause has
+                already passed its own terminal ('TOTH, Judge, concurring:
+                The Federal Circuit's…' — cavc).
+            """
+            return byline is not None and (
+                byline.end < len(text) - 1
+                or bool(byline.kind and kind_terminal.search(byline.kind))
+            )
+
+        def wraps_on(
+            count: int,
+            next_text: str,
+            *,
+            closed: bool,
+            visible_wrap: bool,
+        ) -> bool:
+            """Tell whether the byline may take the next line.
+
+            Args:
+                count: How many lines the text already spans.
+                next_text: The next line's text; empty at a segment's end.
+                closed: The text ends on a terminal.
+                visible_wrap: The byline's own clause visibly goes on.
+
+            Returns:
+                False at the segment's end or a terminal, and past
+                ``free_lines`` unless the wrap is visible.
+            """
+            return (
+                bool(next_text)
+                and not closed
+                and (count < free_lines or visible_wrap)
+            )
+
+        def join_wrap(text: str, next_text: str) -> str:
+            """Join the next line on, closing up a line-break hyphen.
+
+            Args:
+                text: The byline text joined so far ('…, dis-').
+                next_text: The next line's text ('senting.').
+
+            Returns:
+                The joined text ('…, dissenting.').
+            """
+            if text.endswith("-"):
+                return text[:-1] + next_text
+            return f"{text} {next_text}"
+
+        first_line = byline_text(lines[start])
+        if not first_line:
             return None, None, 0
-        cur = t0.strip()
+        text = first_line.strip()
         kinded = None
+        kinded_is_whole = False  # `kinded` is a complete-looking clause
         kindless = None
-        for n in range(1, limit + 1):
-            b = parser.parse(cur)
-            s = cur.rstrip()
-            if b is not None:
-                if b.kind is not None:
-                    last = s.rsplit(" ", 1)[-1].strip(",.:;—–").lower()
-                    # A comma-ending tail is ALWAYS mid-clause ('…joined by
-                    # RESTREPO and FREEMAN,' — a joiner list of names no
-                    # word-list can cover).
-                    midclause = (s.endswith((",", "—", "–", "-"))
-                                 or last in _MIDCLAUSE)
-                    if s.endswith(_WRAP_TERMINALS) or not midclause:
-                        return b, cur, n
-                    kinded = (b, cur, n)
-                elif kindless is None or b.end >= len(cur) - 1:
-                    # Prefer the LONGEST full-line kindless parse: a
-                    # delivered ANNOUNCEMENT wraps ('…in which J. STEVEN' /
-                    # 'STAFFORD, P.J., … joined.') and the first-line parse
-                    # severs it mid-name. Inline bylines (end < len) never
-                    # extend.
-                    kindless = (b, cur, n)
-            if j + n >= len(lines) or s.endswith(_WRAP_TERMINALS):
+        took_runover = False  # joined a lower-case runover line
+        # The text of each line after the first, then "" past the end.
+        lookahead = lines[start + 1 : start + limit + 1]
+        next_texts = chain(
+            (line.plain.strip() for line in lookahead),
+            repeat(""),
+        )
+        for count, next_text in zip(
+            range(1, limit + 1),
+            next_texts,
+            strict=False,
+        ):
+            byline = parser.parse(text)
+            closed = is_closed(text)
+            midclause = is_midclause(text)
+            run_in = is_run_in(byline, text)
+            runover_next = (
+                not closed and not run_in and next_text[:1].islower()
+            )
+            if byline is not None and byline.kind is not None:
+                if closed or not (midclause or runover_next or took_runover):
+                    return byline, text, count
+                if not kinded_is_whole:
+                    kinded = (byline, text, count)
+                    kinded_is_whole = not midclause
+            elif byline is not None and (
+                kindless is None or byline.end >= len(text) - 1
+            ):
+                kindless = (byline, text, count)
+            # A run-in byline's line ends in body text, so a mid-clause
+            # ending there is the body's ('TOTH, Judge, concurring: The
+            # Federal Circuit's review of the') and earns no extra lines.
+            visible_wrap = not run_in and (midclause or runover_next)
+            if not wraps_on(
+                count,
+                next_text,
+                closed=closed,
+                visible_wrap=visible_wrap,
+            ):
                 break
-            nxt = lines[j + n].plain.strip()
-            if not nxt:
-                break
-            cur = s[:-1] + nxt if s.endswith("-") else s + " " + nxt
+            took_runover = took_runover or runover_next
+            text = join_wrap(text, next_text)
         return kinded or kindless or (None, None, 0)
 
     def _line_opens_byline(lines, j) -> bool:
