@@ -18,7 +18,8 @@ from .. import model as m
 from ..geometry import DocGeometry
 from ..pdfio.model import Line
 from .bylines import (_DELIVER_VERBS, Byline, BylineParser,
-                      conformed_signature_author, normalize_opinion_type)
+                      conformed_signature_author, normalize_opinion_type,
+                      strip_trailing_mark)
 from .footnotes import (FootnoteZones, admit_flush_labels, detect_label,
                         line_marks)
 from .segments import Segment, Segmenter
@@ -1318,22 +1319,32 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 *("justice", "justices", "judge", "judges"),
             ),
         )
-        mark_after_terminal = re.compile(
-            r"(?<=[.:;!?])[*\u2020\u2021\u2217\u204e\ufe61\uff0a\d]+$",
-        )
         kind_terminal = re.compile(r"[:.;]")
         free_lines = 4  # the old cap: past it, only visible wraps
 
         def is_closed(text: str) -> bool:
             """Tell whether the text ends on a terminal, marked or not.
 
+            A footnote mark after the terminal ('*', a symbol font's star,
+            a number) still closes it, as `strip_trailing_mark` reads marks
+            for the parser. Digits close it only after a word's period
+            ('SELLERS, Justice.1'): after an identifier's period they are
+            the identifier ('as to Part II.E.1').
+
             Args:
                 text: The byline text joined so far.
 
             Returns:
-                True for 'dissenting.' and 'Part III-B-1.*' alike.
+                True for 'dissenting.', 'Part III-B-1.*' and
+                'Justice.1'; False for 'Part II.E.1'.
             """
-            return mark_after_terminal.sub("", text).endswith(terminals)
+            bare = strip_trailing_mark(text)
+            if not bare.endswith(terminals):
+                return False
+            if not text.rstrip()[len(bare) :].strip().isdigit():
+                return True
+            word = bare.rsplit(" ", 1)[-1]
+            return word.count(".") == 1 and word[-2:-1].isalpha()
 
         def is_midclause(text: str) -> bool:
             """Tell whether the text visibly stops inside its clause.
@@ -1375,8 +1386,7 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
             next_text: str,
             *,
             closed: bool,
-            midclause: bool,
-            runover_next: bool,
+            visible_wrap: bool,
         ) -> bool:
             """Tell whether the byline may take the next line.
 
@@ -1384,9 +1394,7 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 count: How many lines the text already spans.
                 next_text: The next line's text; empty at a segment's end.
                 closed: The text ends on a terminal.
-                midclause: The text visibly stops inside its clause.
-                runover_next: The next line is the byline's lower-case
-                    runover.
+                visible_wrap: The byline's own clause visibly goes on.
 
             Returns:
                 False at the segment's end or a terminal, and past
@@ -1395,7 +1403,7 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
             return (
                 bool(next_text)
                 and not closed
-                and (count < free_lines or midclause or runover_next)
+                and (count < free_lines or visible_wrap)
             )
 
         def join_wrap(text: str, next_text: str) -> str:
@@ -1421,8 +1429,9 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
         kindless = None
         took_runover = False  # joined a lower-case runover line
         # The text of each line after the first, then "" past the end.
+        lookahead = lines[start + 1 : start + limit + 1]
         next_texts = chain(
-            (line.plain.strip() for line in lines[start + 1 :]),
+            (line.plain.strip() for line in lookahead),
             repeat(""),
         )
         for count, next_text in zip(
@@ -1433,10 +1442,9 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
             byline = parser.parse(text)
             closed = is_closed(text)
             midclause = is_midclause(text)
+            run_in = is_run_in(byline, text)
             runover_next = (
-                not closed
-                and not is_run_in(byline, text)
-                and next_text[:1].islower()
+                not closed and not run_in and next_text[:1].islower()
             )
             if byline is not None and byline.kind is not None:
                 if closed or not (midclause or runover_next or took_runover):
@@ -1448,12 +1456,15 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 kindless is None or byline.end >= len(text) - 1
             ):
                 kindless = (byline, text, count)
+            # A run-in byline's line ends in body text, so a mid-clause
+            # ending there is the body's ('TOTH, Judge, concurring: The
+            # Federal Circuit's review of the') and earns no extra lines.
+            visible_wrap = not run_in and (midclause or runover_next)
             if not wraps_on(
                 count,
                 next_text,
                 closed=closed,
-                midclause=midclause,
-                runover_next=runover_next,
+                visible_wrap=visible_wrap,
             ):
                 break
             took_runover = took_runover or runover_next

@@ -944,7 +944,9 @@ class BylineParser:
             # in part.' (scotus/starbucks, Jackson) is 72 characters and was
             # refused, leaving its first line's partial clause to type the
             # writing. One closing period at most, so no sentence rides on it.
-            words = set(low.rstrip(" .").replace(",", " ").split())
+            # A colon may close it as well as a period ('…dissenting in
+            # part:').
+            words = set(low.rstrip(" .:").replace(",", " ").split())
             kind_words = (low.count(".") <= 1 and bool(words)
                           and words <= _KIND_VOCAB)
             if ((len(after) < 70 or with_whom or kind_words)
@@ -960,7 +962,10 @@ class BylineParser:
                     # kind clause.
                     return Byline(name, title.title(),
                                   after.strip(" .,"), len(text))
-                end = _tail_index(text, title, consumed) + stop + 1
+                # `after` has its whitespace collapsed, so find the period
+                # in the original text: 'concurring  in the judgment.'
+                # kept its period in the body when counted in `after`.
+                end = text.index(".", _tail_index(text, title, consumed)) + 1
                 return Byline(name, title.title(),
                               after[:stop].strip(" .,"), end)
             verb = low.split()[0] if low.split() else ""
