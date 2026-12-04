@@ -173,7 +173,16 @@ def test_blocks_are_separated_by_newlines():
 def test_footnote_label_is_separated_from_its_note():
     """The note's label is inline beside its first word: '1The'."""
     text = _stripped(render_opinion_ingest(_writing(), ns="o1"))
-    assert "1 A note." in text and "1A" not in text
+    assert "1\n\nA note." in text and "1A" not in text
+
+
+def test_inline_text_before_a_block_is_separated():
+    """The body render's type chip glued to the first paragraph:
+    'majorityThe Court holds'."""
+    from centralia.render.html import block_newlines
+    html = block_newlines('<div class="opinion"><span class="chip">majority'
+                          '</span><p data-pg="1">The Court holds</p></div>')
+    assert "majority\nThe Court holds" in _stripped(html)
 
 
 def test_version_is_the_installed_version():

@@ -186,9 +186,10 @@ span.ctr { display:block; text-align:center }
 """
 
 
+_BLOCK_TAGS = r"(?:p|div|h[1-6]|li|blockquote|tr|td|th|table|ol|ul)"
 _BLOCK_END = re.compile(
-    r"(</(?:p|div|h[1-6]|li|blockquote|tr|td|th|table|ol|ul)>|<br>|<hr[^>]*>)"
-    r"(?!\n)")
+    rf"(</{_BLOCK_TAGS}>|<br>|<hr[^>]*>)(?!\n)")
+_BLOCK_START = re.compile(rf"(?<=[^\n])(<{_BLOCK_TAGS}[\s>])")
 
 
 def block_newlines(html: str) -> str:
@@ -201,8 +202,13 @@ def block_newlines(html: str) -> str:
     pinpoint cite split by a page break as 'at31' (courtlistener#8455).
     Whitespace between blocks does not change how the page renders, and every
     other source CourtListener holds already has it.
+
+    An opening block tag gets one too: inline text right before a block
+    (a footnote's label before its note, the review render's type chip
+    before the first paragraph) glued to the block's first word otherwise
+    ('1The Board', 'majorityThe Court holds').
     """
-    return _BLOCK_END.sub("\\1\n", html)
+    return _BLOCK_START.sub("\n\\1", _BLOCK_END.sub("\\1\n", html))
 
 
 def _pgbreak(pg: int) -> str:
@@ -308,10 +314,7 @@ def _render_footnotes(fns: list, fn_ns: str | None = None,
             if seen is None or slug in seen:
                 lbl = (f'<a class="lbl" href="#ref-{fn_ns}-{slug}">'
                        f"{escape(fn.label)}</a>")
-        # The label is inline beside its note, so no block boundary separates
-        # it from the note's first word ('1' + 'The' indexed as '1The'). The
-        # space is invisible: `.fn` is a flex row and a host's note is a block.
-        rows.append(f"{head}{lbl} "
+        rows.append(f"{head}{lbl}"
                     f"<div>{_render_blocks(fn.blocks, plain_paras=True)}</div></div>")
     return f'<div class="fns">{"".join(rows)}</div>'
 
