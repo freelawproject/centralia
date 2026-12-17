@@ -36,7 +36,8 @@ from .released import HELD_BACK, RELEASED
 from .render import (opinion_text, render_body, render_casebody,
                      render_headmatter, render_html, render_opinion)
 from .render.facsimile import render_hm_inline, render_hm_items
-from .render.html import _hm_signature, _hm_texts, render_opinion_ingest
+from .render.html import (_hm_signature, _hm_texts, block_newlines,
+                          render_opinion_ingest)
 from .render.inline import footnote_slug, inline_to_html, mark_slugs
 
 __all__ = [
@@ -302,7 +303,7 @@ def _hm_block(items, html: str) -> dict:
     return {
         "rows": rows,
         "by_role": by_role,
-        "html": html,
+        "html": block_newlines(html),
         # THE SAME ROWS WITH THE LAYOUT IN THE MARKUP. `html` carries this
         # package's own classes, which mean nothing to a consumer without its
         # stylesheet: a centered masthead reads flush left and a two-column
@@ -311,7 +312,7 @@ def _hm_block(items, html: str) -> dict:
         # indents, rules and the caption's columns INLINE, and is what an
         # ingest should be handed (the user, 2026-08-24: 'i want to try using
         # this'). Both are returned; neither replaces the other.
-        "html_inline": render_hm_inline(items),
+        "html_inline": block_newlines(render_hm_inline(items)),
         "text": "\n".join(r["text"] for r in rows),
         "untinted": sum(1 for r in rows if not r["role"]),
     }
@@ -331,7 +332,7 @@ def _inline_headmatter(doc: Document) -> str:
     body = render_hm_inline(doc.headmatter, fn_ns="hm")
     fns = doc.headmatter_footnotes
     if not fns:
-        return body
+        return block_newlines(body)
     seen = mark_slugs(_hm_texts(doc.headmatter))
     rows = []
     for fn in fns:
@@ -348,7 +349,7 @@ def _inline_headmatter(doc: Document) -> str:
         ).strip()
         rows.append(f'<div id="fn-hm-{slug}" style="margin:.35em 0">'
                     f"{lbl} {text}</div>")
-    return (body
+    return block_newlines(body
             + '<hr style="border:0;border-top:1px solid #999;width:100%;'
               'margin:1.1em 0">'
             + f'<div style="font-size:.9em">{"".join(rows)}</div>')
