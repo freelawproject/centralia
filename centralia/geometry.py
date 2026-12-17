@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import pairwise
 
 from .pdfio.model import Line, PdfModel
 
@@ -90,20 +91,80 @@ def measure(model: PdfModel) -> DocGeometry | None:
                        body_size=body_size, page_width=pw, page_height=ph)
 
 
-def learn_vocabulary(model: PdfModel) -> set[str]:
-    """The document's own word list — the discriminator for signals geometry
-    can't see (line-break hyphen vs compound hyphen: 'Switzerland' appears
+def learn_vocabulary(model: PdfModel) -> Counter[str]:
+    """Count the words the document prints.
+
+    The counts are the discriminator for signals geometry can't see: a
+    line-break hyphen against a compound hyphen ('Switzerland' appears
     unbroken somewhere; 'natural-born' appears unbroken WITH its hyphen).
-    A token that ENDS in a hyphen is itself a broken word — no evidence."""
-    words: set[str] = set()
+    See `resolve.hyphens`.
+
+    Args:
+        model: The parsed PDF whose lines are read.
+
+    Returns:
+        Each lowercase word mapped to the number of times it is printed. A
+        chain's links count too: 'case-by-case' also proves 'case-by' and
+        'by-case' for a break inside it.
+    """
+    # Punctuation a printed word may carry at either edge: straight and curly
+    # quotes (\u201c \u201d \u2019 \u2018), brackets, sentence marks, and the
+    # footnote reference symbols.
+    word_edge_punctuation = "\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?*†‡§¶"
+    # Inside a word: the hyphen and the apostrophe, curly or straight.
+    word_inner_punctuation = "-\u2019'"
+    # A compound has two parts; a CHAIN ('case-by-case') has more.
+    compound_parts = 2
+
+    def as_word(token: str) -> str | None:
+        """Read a printed token as a word.
+
+        Args:
+            token: One whitespace-separated token of a line.
+
+        Returns:
+            The lowercase word, or None when the token is no evidence: empty
+            once its punctuation is stripped, broken at the line end
+            ('ac-'), or holding a digit or symbol ('1983', '§2').
+        """
+        word = token.strip(word_edge_punctuation).lower()
+        if not word or word.endswith("-"):
+            return None
+        is_word = all(
+            character.isalpha() or character in word_inner_punctuation
+            for character in word
+        )
+        return word if is_word else None
+
+    def chain_links(word: str) -> list[str]:
+        """List the neighboring pairs inside a hyphenated chain.
+
+        Args:
+            word: A word as `as_word` returns it.
+
+        Returns:
+            Each pair of neighboring parts of a chain of three or more
+            ('case-by-case' gives ['case-by', 'by-case']). A plain compound
+            ('two-step') is already counted whole, so it gives none.
+        """
+        parts = word.split("-")
+        if len(parts) <= compound_parts:
+            return []
+        return [
+            f"{left}-{right}"
+            for left, right in pairwise(parts)
+            if left and right
+        ]
+
+    counts: Counter[str] = Counter()
     for line in model.all_lines():
-        for tok in line.plain.split():
-            tok = tok.strip("“”\"'’‘()[]{}.,;:!?*†‡§¶").lower()
-            if tok.endswith("-"):
+        for token in line.plain.split():
+            word = as_word(token)
+            if word is None:
                 continue
-            if tok and all(c.isalpha() or c in "-’'" for c in tok):
-                words.add(tok)
-    return words
+            counts[word] += 1
+            counts.update(chain_links(word))
+    return counts
 
 
 def line_alignment(line: Line, page_width: float,

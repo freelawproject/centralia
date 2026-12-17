@@ -40,13 +40,18 @@ the writings are core's, exactly as for any other court.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
 from ..profile import CourtProfile
 from ..resolve.bylines import BylineGrammar
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.headmatter import _hm_line
+from ..resolve.hyphens import mend
 from . import register_paper
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 PAPER = "scotus.prelim"
 
@@ -232,20 +237,26 @@ def _mine_dates(crit: dict, text: str) -> None:
             crit.setdefault("submitted", value)
 
 
-def _wrap_join(head: str, tail: str, vocab: set) -> str:
-    """Two rows of one caption or origin, joined as the page reads them. A
-    row broken at a hyphen ('YELLEN, SECRETARY OF TREASURY v. CON-' /
-    'FEDERATED TRIBES …') is mended when the document's own vocabulary
-    proves the word, and otherwise keeps its hyphen with no space — the
-    rule `resolve.assemble._join` applies to body text."""
+def _wrap_join(head: str, tail: str, vocab: Collection[str] | None) -> str:
+    """Join two rows of one caption or origin as the page reads them.
+
+    A row broken at a hyphen is mended by `resolve.hyphens.mend`, the rule
+    `resolve.assemble._join` applies to body text; any other pair of rows,
+    or a suspended hyphen, is joined with one space.
+
+    Args:
+        head: The text so far.
+        tail: The next row.
+        vocab: The paper's word counts (`geometry.learn_vocabulary`).
+
+    Returns:
+        The two rows as one line.
+    """
     head, tail = head.rstrip(), tail.strip()
-    if not head.endswith("-") or not tail:
+    mended = mend(head, tail, vocab)
+    if mended is None:
         return f"{head} {tail}".strip()
-    word = re.search(r"([A-Za-z’']+)-$", re.sub(r"<[^>]*>", "", head))
-    first = re.match(r"([A-Za-z’']+)", re.sub(r"<[^>]*>", "", tail))
-    if word and first and (word.group(1) + first.group(1)).lower() in vocab:
-        return head[:-1] + tail
-    return head + tail
+    return mended
 
 
 def _sides(caption: str) -> list[str]:

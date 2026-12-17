@@ -82,6 +82,7 @@ reached, because a writing is never read into.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from .. import model as m
 from ..geometry import learn_vocabulary, line_alignment
@@ -90,7 +91,11 @@ from ..resolve.bylines import BylineGrammar, BylineParser
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.footnotes import FOOTNOTE_LABEL_CHARS, line_markup
 from ..resolve.furniture import FurnitureFinder
+from ..resolve.hyphens import mend
 from . import register
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 # The circuits' shared byline grammar, copied VERBATIM out of the
 # `_CIRCUIT_GRAMMAR` loop cafc used to sit in, so nothing about its bylines
@@ -234,41 +239,38 @@ def _squeeze(text: str) -> str:
     return re.sub(r"(?<=\b\w) (?=\w\b)", "", flat)
 
 
-def _join(texts: list, vocab: set | None = None) -> str:
+def _join(rows: list[str], vocab: Collection[str] | None = None) -> str:
     """Join the rows of one band the way the page reads.
 
     cafc justifies its measure and breaks on a hyphen at the row end, and
-    the hyphen is sometimes the word's ('Bart-' 'ley') and sometimes the
+    the hyphen is sometimes the line's ('Bart-' 'ley') and sometimes the
     token's ('1:20-cv-00110-' 'JPB'). Which one it is cannot be seen in the
-    row, so the DOCUMENT'S OWN VOCABULARY decides — the same discriminator
-    core uses to join a wrapped paragraph, so the criteria and the rendered
-    body can never disagree about a broken word. Unproved, the hyphen stays
-    and the wrap is welded ('non-' + 'compete' -> 'non-compete')."""
-    out = ""
-    for piece in texts:
-        piece = _norm(piece)
-        if not piece:
-            continue
-        if not out:
-            out = piece
-            continue
-        if out.endswith(("-", "–", "—")):
-            if vocab:
-                word = []
-                for ch in reversed(out[:-1]):
-                    if ch.isalpha() or ch in "\u2019'":
-                        word.append(ch)
-                    else:
-                        break
-                head = piece.split()[0].strip(
-                    "\u201c\u201d\"'\u2019\u2018()[]{}.,;:!?")
-                if word and ("".join(reversed(word)) + head).lower() in vocab:
-                    out = out[:-1] + piece
-                    continue
-            out += piece
+    row, so `resolve.hyphens.mend` decides, the same rule core uses to join
+    a wrapped paragraph, so the criteria and the rendered body can never
+    disagree about a broken word. A row ending in an en or em dash
+    ('2019\u2013' '2021') welds onto the next with no space.
+
+    Args:
+        rows: The band's rows, top to bottom.
+        vocab: The paper's word counts (`geometry.learn_vocabulary`).
+
+    Returns:
+        The rows as one line; empty when no row has text.
+    """
+    row_end_dashes = ("\u2013", "\u2014")
+    texts = [text for text in map(_norm, rows) if text]
+    if not texts:
+        return ""
+    joined = texts[0]
+    for text in texts[1:]:
+        if joined.endswith("-"):
+            mended = mend(joined, text, vocab)
+            joined = f"{joined} {text}" if mended is None else mended
+        elif joined.endswith(row_end_dashes):
+            joined += text
         else:
-            out += " " + piece
-    return out
+            joined += f" {text}"
+    return joined
 
 
 def _is_banner(text: str) -> bool:

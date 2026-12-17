@@ -11,68 +11,106 @@ from __future__ import annotations
 
 import re
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from .. import model as m
+from ..audit import strip_tags
 from ..geometry import DocGeometry
 from ..pdfio.model import Line
 from .bylines import (_DELIVER_VERBS, BylineParser,
                       conformed_signature_author, normalize_opinion_type)
 from .footnotes import (FootnoteZones, admit_flush_labels, detect_label,
-                        line_marks)
+                        line_markup, line_marks)
+from .hyphens import mend
 from .segments import Segment, Segmenter
 
 
-def _join(lines: list[Line], vocab: set[str] | None) -> str:
-    """Join wrapped lines (inline markup preserved); rejoin a line-break
-    hyphen only when the document's own vocabulary proves the unbroken word
-    (never from the signal being disambiguated)."""
-    from .footnotes import line_markup
+def _fold_broken_emphasis(previous: str, text: str) -> tuple[str, str]:
+    """Fold an emphasized word broken at a line end back into one run.
+
+    The broken word closes its run on the hyphen and reopens it on the next
+    line or page. Folding the pair leaves the hyphen at the end of
+    `previous`, so the break is seen and the word mended like any other.
+
+    Args:
+        previous: The joined markup so far.
+        text: The next line's markup.
+
+    Returns:
+        `previous` and `text`, without the closing and reopening tags when
+        they fold; unchanged otherwise.
+
+    Examples:
+        >>> _fold_broken_emphasis("Kateland R. Jack-</em>", "<em>son, </em>")
+        ('Kateland R. Jack-', 'son, </em>')
+        >>> _fold_broken_emphasis("<em>v. Da-</em>", "<em>vis</em>, 130 F.")
+        ('<em>v. Da-', 'vis</em>, 130 F.')
+        >>> _fold_broken_emphasis("the <em>pre-</em>", "and post-trial")
+        ('the <em>pre-</em>', 'and post-trial')
+    """
+    broken_emphasis = re.compile(r"-</(em|i|b|strong|u)>$")
+    closing = broken_emphasis.search(previous)
+    opening = f"<{closing.group(1)}>" if closing else None
+    if opening is None or not text.startswith(opening):
+        return previous, text
+    return previous[: closing.start() + 1], text[len(opening) :]
+
+
+def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
+    """Join a paragraph's wrapped lines into one string of inline markup.
+
+    A line-end hyphen is mended by `hyphens.mend`: dropped when it is the
+    line's ('ac-' / 'tivity' -> 'activity'), kept and welded when it is the
+    word's ('two-' / 'step' -> 'two-step'), and followed by a space only
+    when SUSPENDED ('pre- and post-trial').
+
+    Args:
+        lines: The paragraph's lines, in reading order.
+        vocab: The document's word counts (`geometry.learn_vocabulary`),
+            the evidence for each line-end hyphen; None when unknown.
+
+    Returns:
+        The joined markup, with a `<pagenumber/>` marker wherever the
+        paragraph crosses a page turn.
+    """
+    def page_turn_marker(page: int, previous_page: int | None) -> str:
+        """Mark a page turn that falls inside the paragraph.
+
+        A paragraph that CROSSES a page turn carries the turn INSIDE it:
+        ca1's page 3 opens 'son.  In November 2022…' mid-sentence, and a
+        marker placed at the next paragraph would misreport the page.
+
+        Args:
+            page: The page of the line being joined.
+            previous_page: The page of the line before it; None for the
+                paragraph's first line.
+
+        Returns:
+            The `<pagenumber/>` marker, or "" when the page did not turn.
+        """
+        if previous_page is None or page == previous_page:
+            return ""
+        return f'<pagenumber value="{page}"/>'
+
     parts: list[str] = []
-    _pg = None
+    previous_page = None
     for line in lines:
         text = line_markup(line).strip()
         if not text:
             continue
-        # A paragraph that CROSSES a page turn carries the turn INSIDE it:
-        # ca1's page 3 opens 'son.  In November 2022…' mid-sentence, and a
-        # marker placed at the next paragraph would misreport the page.
-        if _pg is not None and line.page != _pg:
-            parts.append(f'<pagenumber value="{line.page}"/>')
-        _pg = line.page
-        # AN ITALIC WORD BROKEN AT THE MARGIN closes its run on the hyphen
-        # and reopens it on the next line ('Kateland R. Jack-</em>' /
-        # '<em>son, </em>…' — the scotus preliminary print's counsel list,
-        # where every name is italic). Fold the pair, so the break is seen
-        # and the word mended like any other.
+        # A turn inside a broken word sits at the break itself
+        # ('activ<pagenumber/>ity'), never between the halves with spaces.
+        marker = page_turn_marker(line.page, previous_page)
+        previous_page = line.page
         if parts:
-            _mc = re.search(r"-</(em|i|b|strong|u)>$", parts[-1])
-            if _mc and text.startswith(f"<{_mc.group(1)}>"):
-                parts[-1] = parts[-1][:_mc.start() + 1]
-                text = text[len(_mc.group(1)) + 2:]
-        if parts and parts[-1].endswith("-") and vocab:
-            head = parts[-1]
-            word = []
-            for ch in reversed(head[:-1]):
-                if ch.isalpha() or ch in "’'":
-                    word.append(ch)
-                else:
-                    break
-            first = re.sub(r"<[^>]*>", "", text.split()[0]).strip(
-                "“”\"'’‘()[]{}.,;:!?").lower() if text.split() else ""
-            joined = ("".join(reversed(word)) + first).lower()
-            if word and joined in vocab:
-                parts[-1] = head[:-1] + text.split()[0]
-                rest = text.split(maxsplit=1)
-                text = rest[1] if len(rest) > 1 else ""
-                if not text:
-                    continue
-        # A line-break hyphen never earns a space: when the vocabulary
-        # can't prove the unbroken word, keep the hyphen and WELD the wrap
-        # ('non-' + 'compete' -> 'non-compete', never 'non- compete').
-        if parts and parts[-1].endswith("-") and text:
-            parts[-1] = parts[-1] + text
-            continue
+            parts[-1], text = _fold_broken_emphasis(parts[-1], text)
+            mended = mend(parts[-1], text, vocab, marker)
+            if mended is not None:
+                parts[-1] = mended
+                continue
+        if marker:
+            parts.append(marker)
         parts.append(text)
     return " ".join(parts)
 
@@ -893,91 +931,150 @@ def _segment_blocks(seg: Segment, segmenter: Segmenter,
     return _paragraph_blocks(seg, segmenter, vocab)
 
 
-def _group_footnotes(zone_lines: list[Line], flush: dict[int, str],
-                     vocab: set[str] | None,
-                     grids: list | None = None) -> list[m.Footnote]:
-    """Zone lines -> Footnote objects, split where a label opens a note.
+def _group_footnotes(
+    zone_lines: list[Line],
+    flush: dict[int, str],
+    vocab: Collection[str] | None,
+    grids: list | None = None,
+) -> list[m.Footnote]:
+    """Group a page's footnote-zone lines into footnotes.
 
-    ``grids``: the drawn tables of this page. A NOTE MAY PRINT A TABLE —
-    ind footnotes its lien chronology as a two-column ruled table that
-    continues onto the next page (edgerock, p27) — and a note's zone lines
-    are read the same way a writing's are: the lines inside a grid are its
-    cells, the rest is the note's prose."""
-    notes: list[tuple[str, list[Line]]] = []
-    for line in zone_lines:
-        lab = detect_label(line) or flush.get(line.id)
-        if lab is not None:
-            notes.append((lab, [line]))
-        elif notes:
-            notes[-1][1].append(line)
+    A new note opens on every line that carries a label; each following
+    line without one continues it. A NOTE MAY PRINT A TABLE (ind footnotes
+    its lien chronology as a two-column ruled table that continues onto the
+    next page, edgerock p27): its lines inside a drawn grid are read as the
+    table's cells, and the rest as the note's prose, the same way a
+    writing's lines are read.
+
+    Args:
+        zone_lines: The lines of the page's footnote zone, top to bottom.
+        flush: Labels the assembly admitted by line id: a body-size label
+            the zone itself does not prove (`admit_flush_labels`).
+        vocab: The document's word counts, the evidence for mending a
+            hyphen at a line end (`geometry.learn_vocabulary`).
+        grids: The page's drawn tables, if any.
+
+    Returns:
+        One footnote per note, in zone order. Lines before the zone's first
+        label are the tail of a note from an earlier page; they form a
+        footnote labeled '?', whose home is found later.
+
+    Examples:
+        A zone read top to bottom, with the footnotes it gives::
+
+            'the court below. Id., at 4.'    -> Footnote('?'), carried tail
+            '1 See Smith v. Jones, 500 U. S.' -> opens Footnote('1')
+            '1, 12 (1990).'                    -> continues Footnote('1')
+            '2 Id., at 13.'                    -> opens Footnote('2')
+
+        Footnote('1') reads 'See Smith v. Jones, 500 U. S. 1, 12 (1990).'
+        A '*' at body size opens a note only when ``flush`` admits it.
+    """
+    carried_tail_label = "?"
+
+    def split_into_notes() -> list[tuple[str, list[Line]]]:
+        """Split the zone where a label opens a note.
+
+        Returns:
+            Each note's label with its lines, in zone order.
+        """
+        notes: list[tuple[str, list[Line]]] = []
+        for line in zone_lines:
+            label = detect_label(line) or flush.get(line.id)
+            if label is None and notes:
+                notes[-1][1].append(line)
+                continue
+            if label is None:
+                label = carried_tail_label
+            notes.append((label, [line]))
+        return notes
+
+    def build_footnote(label: str, lines: list[Line]) -> m.Footnote:
+        """Read one note's lines as prose, or as prose and tables.
+
+        Args:
+            label: The note's label ('1', '*', or '?' for a carried tail).
+            lines: The note's lines, the label's own line first.
+
+        Returns:
+            The footnote, its label glyphs stripped from its text.
+        """
+        held_grids = [
+            grid
+            for grid in grids or ()
+            if any(grid.holds(line) for line in lines)
+        ]
+        if held_grids:
+            blocks = _note_with_tables(label, lines, held_grids, vocab)
         else:
-            notes.append(("?", [line]))   # carried tail with no home yet
-    out = []
-    for lab, lines in notes:
-        held = [g for g in (grids or ())
-                if any(g.holds(l) for l in lines)]
-        if held:
-            out.append(m.Footnote(label=lab, blocks=_note_with_tables(
-                lab, lines, held, vocab)))
-            continue
-        # Strip the label glyphs off the note's own first line.
-        first = lines[0].plain.strip()
-        if lab != "?" and first.startswith(lab):
-            first = first[len(lab):].lstrip(". ")
-        elif lab != "?" and len(first) <= 3:
-            first = ""
-        body_lines = lines[1:]
-        rest = _join(body_lines, vocab)
-        if first.endswith("-") and rest:
-            # The note's own first line wrapped on a hyphen: prove the
-            # unbroken word from the document vocabulary, else weld —
-            # never 'Ex- change'.
-            head_word = []
-            for ch in reversed(first[:-1]):
-                if ch.isalpha() or ch in "’'":
-                    head_word.append(ch)
-                else:
-                    break
-            first_tok = rest.split()[0] if rest.split() else ""
-            probe = ("".join(reversed(head_word))
-                     + first_tok.strip("“”\"'’‘()[]{}.,;:!?")).lower()
-            if head_word and vocab and probe in vocab:
-                text = first[:-1] + rest
-            else:
-                text = first + rest
-        else:
-            text = " ".join(x for x in (first, rest) if x)
-        out.append(m.Footnote(label=lab, blocks=_note_prose(lab, lines,
-                                                             vocab)))
-    return out
+            blocks = _note_prose(label, lines, vocab)
+        return m.Footnote(label=label, blocks=blocks)
+
+    return [
+        build_footnote(label, lines) for label, lines in split_into_notes()
+    ]
 
 
-def _note_prose(lab: str, lines: list[Line],
-                vocab: set[str] | None) -> list:
-    """A note's prose run -> one Paragraph, its label glyphs stripped."""
+def _note_prose(
+    label: str,
+    lines: list[Line],
+    vocab: Collection[str] | None,
+) -> list[m.Paragraph]:
+    """Read a run of a footnote's prose lines as one paragraph.
+
+    The first line carries the note's label glyphs, which are stripped: the
+    label is kept on the footnote, not in its text. The first line is read
+    as plain text and the rest through `_join`, which keeps their markup;
+    the two are then joined like any other wrap. A first line ending in a
+    hyphen is mended by `hyphens.mend` ('ac-' / 'tivity' reads 'activity',
+    'two-' / 'step' keeps 'two-step'), never left as 'Ex- change'.
+
+    The label is stripped with the '.' or space after it ('1. See' gives
+    'See'). A first line of at most ``label_mark_width`` characters that
+    does not begin with the label is the label's mark alone, printed in
+    another form than the label reads, so it gives no text.
+
+    Args:
+        label: The note's label ('1', '*'), or '?' for a carried tail or a
+            run that does not open the note, whose first line has no label
+            to strip.
+        lines: The run's lines, top to bottom.
+        vocab: The document's word counts, the evidence for mending a
+            hyphen at a line end (`geometry.learn_vocabulary`).
+
+    Returns:
+        One paragraph, or none when the run has no text once its label is
+        stripped.
+
+    Examples:
+        A run labeled '1', with the paragraph it gives::
+
+            '1. See Smith v. Jones, the ac-'
+            'tivity at issue.'
+            -> 'See Smith v. Jones, the activity at issue.'
+
+        The first line '1 A two-' followed by 'step test.' reads
+        'A two-step test.': 'two-step' is a listed compound. A run labeled
+        '?' keeps its first line whole: 'the court below.' stays as it is.
+    """
+    carried_tail_label = "?"
+    label_mark_width = 3
+
     if not lines:
         return []
     first = lines[0].plain.strip()
-    if lab != "?" and first.startswith(lab):
-        first = first[len(lab):].lstrip(". ")
-    elif lab != "?" and len(first) <= 3:
+    has_label = label != carried_tail_label
+    if has_label and first.startswith(label):
+        first = first[len(label) :].lstrip(". ")
+    elif has_label and len(first) <= label_mark_width:
         first = ""
     rest = _join(lines[1:], vocab)
-    if first.endswith("-") and rest:
-        head_word = []
-        for ch in reversed(first[:-1]):
-            if ch.isalpha() or ch in "’'":
-                head_word.append(ch)
-            else:
-                break
-        first_tok = rest.split()[0] if rest.split() else ""
-        probe = ("".join(reversed(head_word))
-                 + first_tok.strip("“”\"'’‘()[]{}.,;:!?")).lower()
-        text = (first[:-1] + rest) if (head_word and vocab and probe in vocab)\
-            else (first + rest)
-    else:
-        text = " ".join(x for x in (first, rest) if x)
-    return [m.Paragraph(text=text, prov=_prov(lines))] if text else []
+    text = mend(first, rest, vocab) if first.endswith("-") else None
+    if text is None:
+        text = " ".join(part for part in (first, rest) if part)
+    if not text:
+        return []
+    return [m.Paragraph(text=text, prov=_prov(lines))]
 
 
 def _note_with_tables(lab: str, lines: list[Line], grids: list,
@@ -2538,57 +2635,116 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 result.headmatter_segments.extend(writing_segs[:banner_at])
                 # The banner itself is the writing's HEADING — keep it.
                 writing_segs = writing_segs[banner_at:]
-        def _flush_merge(blocks):
-            """Rejoin a paragraph the PAGE BREAK split: the first half ends
-            mid-sentence and the second half opens lowercase — one thought,
-            two sheets."""
-            from ..audit import strip_tags
-            merged = []
-            # The page the TAIL of merged[-1] currently sits on. The merged
-            # paragraph keeps its FIRST page in `prov` (it starts there, and
-            # that is what `data-pg` should say), so comparing the next
-            # block against `prov.page` re-reports the same turn on every
-            # further block of the new page: fla/kaczmar merged eight blocks
-            # off page 88 onto a paragraph opening on 87 and printed '88'
-            # eight times, welded into the prose at each line join.
-            tail_pg: list[int] = []
-            for b in blocks:
-                prev_plain = (strip_tags(merged[-1].text).rstrip()
-                              if merged and isinstance(merged[-1], m.Paragraph)
-                              else "")
-                # A continuation may come back MISCLASSIFIED as a blockquote
-                # (an indented body rail reads as a quote) — a real quote
-                # never opens lowercase mid-sentence.
-                next_plain = (strip_tags(b.text).lstrip()
-                              if isinstance(b, (m.Paragraph, m.Blockquote))
-                              and b.text else "")
-                if (prev_plain and next_plain
-                        and prev_plain[-1:] not in ".!?:;\"”’"
-                        and next_plain[:1].islower()):
-                    prev = merged[-1]
-                    joined = prev.text.rstrip()
-                    # the turn happens HERE, inside the sentence — mark it
-                    _mk = (f'<pagenumber value="{b.prov.page}"/>'
-                           if b.prov.page != tail_pg[-1] else "")
-                    if joined.endswith("-"):
-                        joined = joined + _mk + b.text.lstrip()
-                    else:
-                        # The marker takes a space on BOTH sides. Welding it
-                        # to the next word printed 'respective plans 5of
-                        # reorganization' — v1 sets '… plans 5 of …' (bap1
-                        # banco_popular, and ~62k times across the corpus).
-                        joined = (joined + " " + _mk
-                                  + (" " if _mk else "") + b.text.lstrip())
-                    merged[-1] = m.Paragraph(
-                        text=joined,
-                        prov=m.Prov(prev.prov.page,
-                                    tuple(prev.prov.line_ids)
-                                    + tuple(b.prov.line_ids)))
-                    tail_pg[-1] = b.prov.page
-                else:
-                    merged.append(b)
-                    tail_pg.append(getattr(getattr(b, "prov", None),
-                                           "page", 0))
+        def _flush_merge(blocks: list) -> list:
+            """Rejoin the paragraphs a page break split in two.
+
+            A paragraph continues onto the next page when its first half
+            ends mid-sentence (no closing '.', '!', '?', ':', ';' or
+            closing quote) and its second half opens lowercase: one
+            thought, two sheets. The second half may come back as a
+            blockquote, because an indented body rail reads as a quote; a
+            real quote never opens lowercase mid-sentence, so it is
+            rejoined too.
+
+            The merged paragraph keeps its FIRST page in ``prov`` (it
+            starts there, and that is what ``data-pg`` should say), so the
+            page the paragraph's TAIL sits on is tracked apart from it.
+            Compared against ``prov.page`` instead, every further block of
+            the new page re-reported the same turn: fla/kaczmar merged
+            eight blocks off page 88 onto a paragraph opening on 87 and
+            printed '88' eight times, welded into the prose.
+
+            The turn happens inside the sentence, so a ``<pagenumber>``
+            marker is placed at the seam. It takes a space on BOTH sides:
+            welded to the next word it printed 'respective plans 5of
+            reorganization', where v1 sets '... plans 5 of ...' (bap1
+            banco_popular, and ~62k times across the corpus). A seam on a
+            line-end hyphen is mended by `hyphens.mend`, the marker sitting
+            at the break; an emphasized word broken there is folded back
+            into one run first ('<em>Da-</em>' / '<em>vis</em>'), as `_join`
+            does within a paragraph.
+
+            Args:
+                blocks: A writing's blocks, in reading order.
+
+            Returns:
+                The blocks, each split paragraph rejoined into one.
+
+            Examples:
+                Page 1 ends a paragraph, page 2 opens the next block::
+
+                    'The court held that the' + 'statute applies.'
+                    -> 'The court held that the <pagenumber value="2"/>
+                    statute applies.'
+
+                    'the ac-' + 'tivity was lawful.'
+                    -> 'the ac<pagenumber value="2"/>tivity was lawful.'
+
+                    '<em>v. Da-</em>' + '<em>vis</em>, 130 F.'
+                    -> '<em>v. Da<pagenumber value="2"/>vis</em>, 130 F.'
+
+                    'It is affirmed.' + 'and costs ...'   -> kept apart
+                    'held that' + 'The statute ...'       -> kept apart
+
+                A third block from page 2 that also continues the sentence
+                is joined with a space and no second marker.
+            """
+            sentence_end_marks = '.!?:;"\u201d\u2019'
+            prose_types = (m.Paragraph, m.Blockquote)
+
+            def continues(previous: object, block: object) -> bool:
+                """Tell whether ``block`` continues ``previous``'s sentence.
+
+                Args:
+                    previous: The last block merged so far.
+                    block: The next block of the writing.
+
+                Returns:
+                    True when ``previous`` is a paragraph ending
+                    mid-sentence and ``block`` is prose opening lowercase.
+                """
+                if not isinstance(previous, m.Paragraph):
+                    return False
+                if not isinstance(block, prose_types) or not block.text:
+                    return False
+                previous_plain = strip_tags(previous.text).rstrip()
+                block_plain = strip_tags(block.text).lstrip()
+                return (
+                    bool(previous_plain)
+                    and previous_plain[-1] not in sentence_end_marks
+                    and block_plain[:1].islower()
+                )
+
+            merged: list = []
+            tail_pages: list[int] = []
+            for block in blocks:
+                if not merged or not continues(merged[-1], block):
+                    merged.append(block)
+                    block_prov = getattr(block, "prov", None)
+                    tail_pages.append(getattr(block_prov, "page", 0))
+                    continue
+                previous = merged[-1]
+                head = previous.text.rstrip()
+                tail = block.text.lstrip()
+                page_marker = (
+                    f'<pagenumber value="{block.prov.page}"/>'
+                    if block.prov.page != tail_pages[-1]
+                    else ""
+                )
+                head, tail = _fold_broken_emphasis(head, tail)
+                text = mend(head, tail, vocab, page_marker)
+                if text is None:
+                    marker_space = " " if page_marker else ""
+                    text = f"{head} {page_marker}{marker_space}{tail}"
+                merged[-1] = m.Paragraph(
+                    text=text,
+                    prov=m.Prov(
+                        previous.prov.page,
+                        tuple(previous.prov.line_ids)
+                        + tuple(block.prov.line_ids),
+                    ),
+                )
+                tail_pages[-1] = block.prov.page
             return merged
 
         # Lines the byline row already claimed must not render again: a
