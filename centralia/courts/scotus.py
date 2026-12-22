@@ -902,7 +902,7 @@ def carried_tail_typed_rule(
         """
         text = line.plain.strip()
         return (
-            len(text) >= min_rule_glyphs
+            sum(c in TYPED_SEP_ADMIT_GLYPHS for c in text) >= min_rule_glyphs
             and is_typed_rule(text, TYPED_SEP_ADMIT_GLYPHS)
             and line.top > pm.height * top_margin_share
             and abs(line.x0 - zones.body_x0) <= rail_tolerance
