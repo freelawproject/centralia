@@ -326,15 +326,14 @@ def test_ca1_cover_star_note_stays_in_the_headmatter():
 
 # --------------------------------------------------------------------------
 # a footnote that runs onto the next page under a TYPED rule
-# (notes/issues/scotus-footnote-continuation-in-body.md)
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stem,order,label,ending,tail", [
     # p9 -> p10: the tail used to join the Court's own sentence
-    ("9400446_20230608_opinion_allen-v-milligan", 0, "1",
+    ("allen_v._milligan_1", 0, "1",
      "42 U. S. C. §1973 (1970 ed.).", "prerequisite to voting, or standard"),
     # p92 -> p93: the tail used to come back as a blockquote in the body
-    ("10413904_20240627_opinion_sec-v-jarkesy", 2, "13",
+    ("sec_v._jarkesy", 2, "13",
      "(plurality opinion).", "some commentators, or on whether"),
 ])
 def test_scotus_carried_footnote_tail_stays_in_its_note(stem, order, label,
@@ -358,7 +357,7 @@ def test_scotus_carried_tail_provider_fires_only_on_the_tail_page():
     is core's typed-rule step, and the provider must leave it alone)."""
     from centralia import pipeline
     from centralia.settings import CORPUS_ROOT
-    pdf = CORPUS_ROOT / "scotus" / "9400446_20230608_opinion_allen-v-milligan.pdf"
+    pdf = CORPUS_ROOT / "scotus" / "allen_v._milligan_1.pdf"
     if not pdf.is_file():
         pytest.skip(f"scotus/{pdf.stem} not in this corpus")
     fired = {d.point: d.fired
