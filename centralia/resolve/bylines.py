@@ -75,6 +75,10 @@ _KIND_PARTICIPLES = ("concurring", "dissenting")
 # belongs at the parse funnel and is about the CLAUSE, not the letterform.
 _PARTICIPATION = re.compile(r"^(?:not\s+)?participating\b", re.I)
 _DELIVER_VERBS = ("delivered", "filed", "authored", "announced", "wrote")
+# Every word a pure kind clause is built from ('concurring in part,
+# concurring in the judgment, and dissenting in part').
+_KIND_VOCAB = frozenset({"concurring", "dissenting", "in", "part", "the",
+                         "judgment", "result", "and"})
 _NAME_PREFIXES = ("Mc", "Mac", "De", "Van", "O", "D", "La", "Le", "St")
 
 
@@ -935,7 +939,17 @@ class BylineParser:
             # ('JUSTICE LEHRMANN, joined by Justice Bland…, dissenting…').
             with_whom = (low.startswith("with whom")
                          or low.startswith("joined by"))
-            if ((len(after) < 70 or with_whom)
+            # A tail made ONLY of kind words is a kind clause at any length:
+            # 'concurring in part, concurring in the judgment, and dissenting
+            # in part.' (scotus/starbucks, Jackson) is 72 characters and was
+            # refused, leaving its first line's partial clause to type the
+            # writing. One closing period at most, so no sentence rides on it.
+            # A colon may close it as well as a period ('…dissenting in
+            # part:').
+            words = set(low.rstrip(" .:").replace(",", " ").split())
+            kind_words = (low.count(".") <= 1 and bool(words)
+                          and words <= _KIND_VOCAB)
+            if ((len(after) < 70 or with_whom or kind_words)
                     and ("concurring" in low or "dissenting" in low)
                     and not (("join" in low) and not with_whom)):
                 kind = "concurring" if "concurring" in low else "dissenting"
@@ -948,7 +962,10 @@ class BylineParser:
                     # kind clause.
                     return Byline(name, title.title(),
                                   after.strip(" .,"), len(text))
-                end = _tail_index(text, title, consumed) + stop + 1
+                # `after` has its whitespace collapsed, so find the period
+                # in the original text: 'concurring  in the judgment.'
+                # kept its period in the body when counted in `after`.
+                end = text.index(".", _tail_index(text, title, consumed)) + 1
                 return Byline(name, title.title(),
                               after[:stop].strip(" .,"), end)
             verb = low.split()[0] if low.split() else ""
