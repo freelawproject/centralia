@@ -36,7 +36,10 @@ def markup_lines(monkeypatch: pytest.MonkeyPatch) -> MarkupLines:
     Returns:
         A function from markup strings (all on one page) to lines.
     """
-    monkeypatch.setattr(assemble, "line_markup", lambda line: line.markup)
+    monkeypatch.setattr(
+        "centralia.resolve.assemble.line_markup",
+        lambda line: line.markup,
+    )
 
     def build(*markups: str) -> list[SimpleNamespace]:
         """Build one stand-in line per markup string.
