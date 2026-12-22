@@ -15,8 +15,10 @@ Invariants (see notes/lessons/measured-geometry.md):
 
 from __future__ import annotations
 
+import enum
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Literal
+from typing import Any, Final, Literal
 
 from ..model import Prov
 
@@ -88,12 +90,26 @@ def providers_for(point: str, court: str) -> list[Provider]:
 #   - the decision is recorded as fired="court:<id>:<fn>", so `harness trace`
 #     names the file that answered.
 
-NOTHING = object()          # "this decider has nothing to say"
+class Nothing(enum.Enum):
+    """The type of `NOTHING`, a decider's "I have no answer here".
+
+    A sentinel of its own type, not a bare ``object()``: a type checker
+    narrows ``value is not NOTHING`` by removing this one member. Typed as
+    ``object``, the sentinel narrowed every other value away too, so an IDE
+    reported the branch after ``if hm is NOTHING: hm = None`` as
+    unreachable (`pipeline.py`'s ``if _court_hm:``). A one-member enum also
+    keeps its identity through pickling and copying.
+    """
+
+    NOTHING = "NOTHING"
+
+
+NOTHING: Final = Nothing.NOTHING
 
 # A DECIDER IS NOT A PROVIDER, and typing it as one made every `@decider` in
 # all 241 court files a red squiggle. A provider yields `Evidence`; a decider
 # returns the ANSWER for its point — a set of line ids, a {"starts", "drop"}
-# map, a list of rows — or `NOTHING`, which is a bare `object()`. None of
+# map, a list of rows — or `NOTHING`, the one member of `Nothing`. None of
 # those are `Iterable[Evidence]`, so a checker was right to object and the
 # annotation was what was wrong. Nothing here is enforced at runtime: `wrap`
 # appends the function and returns it.
@@ -117,9 +133,19 @@ def deciders_for(point: str, court: str) -> list[Decider]:
     return _DECIDERS.get((point, court), [])
 
 
-def court_decides(point: str, court: str, trace: "Trace", **ctx) -> Any:
+def court_decides(
+    point: str,
+    court: str,
+    trace: Trace,
+    **ctx: Any,
+) -> Any | Literal[Nothing.NOTHING]:
     """The court's answer for ``point``, or NOTHING. First non-NOTHING wins;
-    the chain is one level deep by construction."""
+    the chain is one level deep by construction.
+
+    The answer's type is the point's own (a set of line ids, a headmatter
+    map, a list of rows), so it is ``Any``; ``Literal[Nothing.NOTHING]``
+    names the one other value, which ``is NOTHING`` / ``is not NOTHING``
+    narrows away."""
     for fn in deciders_for(point, court):
         value = fn(**ctx)
         if value is NOTHING:
