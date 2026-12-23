@@ -16,7 +16,7 @@ from .. import model as m
 from ..sections import SECTIONS
 from .facsimile import render_hm_inline, render_hm_items
 from .inline import (footnote_slug, inline_to_html, mark_slugs, page_number,
-                     pages_in_markup)
+                     pages_in_html, pages_in_markup)
 
 _CSS = """
 /* A HIGHLIGHTER'S FILL, reproduced. The page painted a colour behind these
@@ -216,19 +216,21 @@ def _markup(b) -> str:
 
 
 def _render_blocks(blocks: list, plain_paras: bool = False,
-                   fn_ns: str | None = None, page_marks: bool = True) -> str:
+                   fn_ns: str | None = None, page_marks: bool = True,
+                   last_pg: int | None = None) -> str:
     """Every block carries data-pg (its source page) so the viewer can sync
     the original-PDF pane to the reader's position.
 
     Each page is marked once, where it starts: inside a paragraph the marker
     is already in the text, and a page that starts with a new block is marked
     at the beginning of that block, never on a line of its own.
-    ``page_marks=False`` marks none (see `inline_to_html`)."""
+    ``page_marks=False`` marks none (see `inline_to_html`). ``last_pg`` is the
+    last page marked before these blocks; without it, the page they start on
+    is not marked."""
     def inline(text: str) -> str:
         return inline_to_html(text, fn_ns, page_marks=page_marks)
 
     out = []
-    last_pg = None
     for b in blocks:
         pg = getattr(getattr(b, "prov", None), "page", None)
         attr = f' data-pg="{pg}"' if pg else ""
@@ -403,7 +405,14 @@ def _hm_texts(items: list) -> list[str]:
     return out
 
 
-def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "") -> str:
+def _first_page(op: m.Opinion) -> int | None:
+    """The page a writing starts on."""
+    return next((b.prov.page for b in (*op.caption, *op.blocks, *op.signature)
+                 if getattr(b, "prov", None)), None)
+
+
+def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "",
+                          marked: frozenset[int] | set[int] = frozenset()) -> str:
     """One writing as an INGEST stores it, not as the review page draws it.
 
     Three things separate it from `render_opinion` (the user, 2026-08-24,
@@ -420,20 +429,31 @@ def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "") -> str:
 
     ``hm_sig`` is `_hm_signature(doc)`, for the same announcement-vs-byline
     dedupe `_render_opinion` does.
+
+    The page the writing starts on is marked at its first words, unless it is
+    in ``marked``: the pages an earlier writing already marked, when this one
+    starts partway down the page where that one ended.
     """
+    first = _first_page(op)
+    mark_first = first is not None and first not in marked
+    last_pg = 0 if mark_first else first
     parts = ['<div class="opinion">']
     if op.caption:
         parts.append(render_hm_inline(op.caption, fn_ns=ns))
     _same = op.author and hm_sig and "".join(
         _TAG.sub("", op.author).split()) in hm_sig
     if op.author and not _same:
-        parts.append(f'<div class="byline">{inline_to_html(op.author)}</div>')
-    parts.append(_render_blocks(op.blocks, fn_ns=ns))
+        mark = page_number(first) if mark_first else ""
+        last_pg = first
+        parts.append(f'<div class="byline">{mark}{inline_to_html(op.author)}</div>')
+    parts.append(_render_blocks(op.blocks, fn_ns=ns, last_pg=last_pg))
     if op.signature:
         # Stacked '/s/ Name' lines keep their breaks — the page sets one
         # signer per line ('/s/ Ackerman /s/ Borrello' joined is wrong).
-        sig_html = _render_blocks(op.signature, True, fn_ns=ns).replace(
-            " /s/ ", "<br>/s/ ")
+        last_pg = max([last_pg or 0, *pages_in_html(parts[-1])]) or None
+        sig_html = _render_blocks(
+            op.signature, True, fn_ns=ns, last_pg=last_pg
+        ).replace(" /s/ ", "<br>/s/ ")
         parts.append(f'<div class="sig">{sig_html}</div>')
     seen = mark_slugs(
         _block_texts([*op.blocks, *op.signature]) + _hm_texts(op.caption))

@@ -160,7 +160,7 @@ def test_a_page_is_marked_once():
         m.Paragraph(text='at the <pagenumber value="10"/> time', prov=m.Prov(9)),
         m.Paragraph(text="The Court ruled", prov=m.Prov(10)),
         m.Paragraph(text="determine whether", prov=m.Prov(11))])
-    assert _labels(render_opinion_ingest(op, ns="o1")) == ["10", "11"]
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["9", "10", "11"]
 
 
 def test_a_block_out_of_page_order_is_not_marked():
@@ -169,7 +169,7 @@ def test_a_block_out_of_page_order_is_not_marked():
         m.Paragraph(text="One.", prov=m.Prov(1)),
         m.Paragraph(text="Three.", prov=m.Prov(3)),
         m.Paragraph(text="Two.", prov=m.Prov(2))])
-    assert _labels(render_opinion_ingest(op, ns="o1")) == ["3"]
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["1", "3"]
 
 
 def test_footnotes_carry_no_page_markers():
@@ -179,7 +179,7 @@ def test_footnotes_carry_no_page_markers():
         m.Paragraph(text='A note <pagenumber value="2"/> that', prov=m.Prov(1)),
         m.Paragraph(text="runs on.", prov=m.Prov(2))]
     html = render_opinion_ingest(op, ns="o1")
-    assert _labels(html) == []
+    assert _labels(html) == ["1"]
     assert "A note that" in _stripped(html)
 
 
@@ -189,7 +189,7 @@ def test_a_page_starting_with_a_table_or_image_is_marked():
         m.Paragraph(text="One.", prov=m.Prov(1)),
         m.TableBlock(rows=[["a", "b"]], prov=m.Prov(2)),
         m.ImageBlock(src="x.png", prov=m.Prov(3))])
-    assert _labels(render_opinion_ingest(op, ns="o1")) == ["2", "3"]
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["1", "2", "3"]
 
 
 def test_marker_touches_the_word_that_starts_the_page():
@@ -197,6 +197,32 @@ def test_marker_touches_the_word_that_starts_the_page():
     html = inline_to_html('at the <pagenumber value="10"/> time')
     assert html.startswith("at the <page-number")
     assert html.endswith("</page-number>time")
+
+
+def test_a_writing_marks_the_page_it_starts_on():
+    """At its first words: the byline, or the first block without one."""
+    mark = '<page-number citation-index="1" label="1"></page-number>'
+    assert f'<div class="byline">{mark}<strong>LEE' in render_opinion_ingest(
+        _writing(), ns="o1")
+    op = _writing()
+    op.author = ""
+    assert f'<p data-pg="1">{mark}I dissent.' in render_opinion_ingest(op, ns="o1")
+
+
+def test_byline_and_signature_pages_are_tracked():
+    """The text starts on the page after the byline, the signature on the
+    page after the text: both page turns are marked."""
+    op = m.Opinion(
+        type="majority", author="LEE, J.",
+        caption=[m.HmLine(text="No. 1", prov=m.Prov(1))],
+        blocks=[m.Paragraph(text="Affirmed.", prov=m.Prov(2))],
+        signature=[m.Paragraph(text="LEE, J.", prov=m.Prov(3))])
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["1", "2", "3"]
+
+
+def test_a_page_shared_with_the_writing_before_is_not_marked_again():
+    """The dissent starts partway down the page the majority ended on."""
+    assert _labels(render_opinion_ingest(_writing(), ns="o2", marked={1})) == []
 
 
 def test_footnote_mark_stays_text_and_is_spaced_from_the_next_block():

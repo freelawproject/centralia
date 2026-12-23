@@ -38,7 +38,7 @@ from .render import (opinion_text, render_body, render_casebody,
 from .render.facsimile import render_hm_inline, render_hm_items
 from .render.html import (_hm_signature, _hm_texts, block_newlines,
                           render_opinion_ingest)
-from .render.inline import footnote_slug, inline_to_html, mark_slugs
+from .render.inline import footnote_slug, inline_to_html, mark_slugs, pages_in_html
 
 __all__ = [
     "read", "extract", "ExtractionResult", "released_courts",
@@ -258,10 +258,13 @@ def _opinions(doc: Document) -> list[dict]:
     out = []
     # The ANNOUNCEMENT dedupe needs the cover's author rows, computed once.
     hm_sig = _hm_signature(doc)
+    marked: set[int] = set()
     for n, op in enumerate(doc.opinions, start=1):
         pages = sorted({p for b in (*op.blocks, *op.signature)
                         for p in ([getattr(b, "prov", None).page]
                                   if getattr(b, "prov", None) else [])})
+        html = render_opinion_ingest(op, ns=f"o{n}", hm_sig=hm_sig, marked=marked)
+        marked.update(pages_in_html(html))
         out.append({
             "order": n,
             "type": op.type,
@@ -275,7 +278,7 @@ def _opinions(doc: Document) -> list[dict]:
             # writing's own namespace (`order`), so several writings on one
             # host page cannot collide (the user, 2026-08-24, reviewing the
             # CourtListener install). The review page keeps its own render.
-            "html": render_opinion_ingest(op, ns=f"o{n}", hm_sig=hm_sig),
+            "html": html,
             "text": opinion_text(op),
             "footnotes": [{"label": f.label, "text": _blocks_text(f.blocks)}
                           for f in op.footnotes],
