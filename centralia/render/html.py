@@ -348,31 +348,44 @@ def _render_blocks(  # noqa: C901, RUF100
     return "".join(rendered)
 
 
-def _render_endmatter(blocks: list) -> str:
-    """A roster the court prints BELOW its writings, shown the way the
-    headmatter is shown.
+def _render_endmatter(blocks: list[m.Block]) -> str:
+    """Render a roster the court prints BELOW its writings.
 
     It is the same thing the headmatter's counsel block is — the court just
     set it after the opinions — so it reads as tagged rows, not as body
     prose. A centred short row inside a roster is an appearance, never a
     section heading: rendering it as one turned '[Argued]' and a firm's
-    name into headings of the document."""
-    out = []
-    last_pg = None
-    for b in blocks:
-        pg = getattr(getattr(b, "prov", None), "page", None)
-        mark = ""
-        if pg and last_pg is not None and pg > last_pg:
-            mark = page_number(pg)
-        last_pg = max([last_pg or 0, pg or 0, *pages_in_markup(_markup(b))]) or None
-        text = getattr(b, "text", None)
+    name into headings of the document.
+
+    Each page after the first is marked once, where it starts.
+
+    Args:
+        blocks: The roster's blocks, in reading order.
+
+    Returns:
+        One row per block with text; a table or an image renders as it does
+        in an opinion.
+    """
+    rendered = []
+    last_page = None
+    for block in blocks:
+        page = getattr(getattr(block, "prov", None), "page", None)
+        starts_page = page and last_page is not None and page > last_page
+        mark = page_number(page) if starts_page else ""
+        # A block that runs over a page turn has marked the next page itself.
+        pages_seen = [last_page, page, *pages_in_markup(_markup(block))]
+        last_page = max(filter(None, pages_seen), default=None)
+
+        text = getattr(block, "text", None)
         if text is None:
-            out.append(mark + _render_blocks([b]))
+            rendered.append(f"{mark}{_render_blocks([block])}")
             continue
-        attr = f' data-pg="{pg}"' if pg else ""
-        out.append(f'<div class="hmrow al" data-role="counsel"{attr}>'
-                   f"{mark}{inline_to_html(text)}</div>")
-    return "".join(out)
+        page_attribute = f' data-pg="{page}"' if page else ""
+        rendered.append(
+            f'<div class="hmrow al" data-role="counsel"{page_attribute}>'
+            f"{mark}{inline_to_html(text)}</div>",
+        )
+    return "".join(rendered)
 
 
 def _render_footnotes(fns: list, fn_ns: str | None = None,
