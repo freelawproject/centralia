@@ -215,65 +215,137 @@ def _markup(b) -> str:
     return " ".join(_block_texts([b]))
 
 
-def _render_blocks(blocks: list, plain_paras: bool = False,
-                   fn_ns: str | None = None, page_marks: bool = True,
-                   last_pg: int | None = None) -> str:
-    """Every block carries data-pg (its source page) so the viewer can sync
-    the original-PDF pane to the reader's position.
+def _render_blocks(  # noqa: C901, RUF100
+    blocks: list[m.Block],
+    *,
+    plain_paras: bool = False,
+    fn_ns: str | None = None,
+    page_marks: bool = True,
+    last_page: int | None = None,
+) -> str:
+    """Render flow blocks as HTML.
+
+    Every block carries data-pg (its source page) so the viewer can sync the
+    original-PDF pane to the reader's position.
 
     Each page is marked once, where it starts: inside a paragraph the marker
     is already in the text, and a page that starts with a new block is marked
     at the beginning of that block, never on a line of its own.
-    ``page_marks=False`` marks none (see `inline_to_html`). ``last_pg`` is the
-    last page marked before these blocks; without it, the page they start on
-    is not marked."""
+
+    Args:
+        blocks: The blocks, in reading order.
+        plain_paras: True sets every paragraph without a first-line indent.
+        fn_ns: The writing's namespace, which links its footnote marks (see
+            `inline_to_html`).
+        page_marks: False marks no page (see `inline_to_html`).
+        last_page: The last page marked before these blocks, or 0 to mark the
+            page they start on. With None, that page is not marked.
+
+    Returns:
+        The blocks as HTML.
+
+    Raises:
+        TypeError: A block is not one of the `m.Block` types.
+    """
+
     def inline(text: str) -> str:
+        """Render a block's text with this call's options.
+
+        Args:
+            text: A string in the model's inline vocabulary.
+
+        Returns:
+            The text as HTML.
+        """
         return inline_to_html(text, fn_ns, page_marks=page_marks)
 
-    out = []
-    for b in blocks:
-        pg = getattr(getattr(b, "prov", None), "page", None)
-        attr = f' data-pg="{pg}"' if pg else ""
-        mark = ""
-        if pg and page_marks and last_pg is not None and pg > last_pg:
-            mark = page_number(pg)
-        # A block that runs over a page turn has marked the next page itself.
-        last_pg = max([last_pg or 0, pg or 0, *pages_in_markup(_markup(b))]) or None
-        match b:
+    def paragraph_class(paragraph: m.Paragraph) -> str:
+        """Write a paragraph's class attribute.
+
+        Args:
+            paragraph: The paragraph to style.
+
+        Returns:
+            The attribute with a leading space, or '' without classes.
+        """
+        names = []
+        if paragraph.continuation or plain_paras:
+            names.append("noindent")
+        if paragraph.align == "right":
+            names.append("sig-right")
+        if paragraph.role == "disposition":
+            names.append("disposition")
+        return f' class="{" ".join(names)}"' if names else ""
+
+    def table_rows(table: m.TableBlock) -> str:
+        """Render a table's rows, the first one as its header if it has one.
+
+        Args:
+            table: The table to render.
+
+        Returns:
+            The `<tr>` elements.
+        """
+        rows = []
+        for index, row in enumerate(table.rows):
+            tag = "th" if table.has_header and index == 0 else "td"
+            cells = "".join(f"<{tag}>{inline(cell)}</{tag}>" for cell in row)
+            rows.append(f"<tr>{cells}</tr>")
+        return "".join(rows)
+
+    def render_block(block: m.Block, page_attribute: str, mark: str) -> str:
+        """Render one block.
+
+        Args:
+            block: The block to render.
+            page_attribute: Its data-pg attribute, or ''.
+            mark: The marker of the page it starts, or ''. A table or an
+                image has no text to hold it, so it goes just before them.
+
+        Returns:
+            The block as HTML.
+
+        Raises:
+            TypeError: The block is not one of the `m.Block` types.
+        """
+        # `case _` looks unreachable from the type hints, but is not: a court
+        # can leave a headmatter row (`m.HmLine`) among the blocks.
+        # noinspection PyUnreachableCode
+        match block:
             case m.Paragraph():
-                names = []
-                if b.continuation or plain_paras:
-                    names.append("noindent")
-                if getattr(b, "align", "") == "right":
-                    names.append("sig-right")
-                if getattr(b, "role", "") == "disposition":
-                    names.append("disposition")
-                cls = f' class="{" ".join(names)}"' if names else ""
-                out.append(f"<p{cls}{attr}>{mark}{inline(b.text)}</p>")
+                attributes = f"{paragraph_class(block)}{page_attribute}"
+                return f"<p{attributes}>{mark}{inline(block.text)}</p>"
             case m.Blockquote():
-                out.append(f"<blockquote{attr}>"
-                           f"{mark}{inline(b.text)}</blockquote>")
+                text = f"{mark}{inline(block.text)}"
+                return f"<blockquote{page_attribute}>{text}</blockquote>"
             case m.Heading():
-                out.append(f'<h3 class="bhead"{attr}>'
-                           f"{mark}{inline(b.text)}</h3>")
+                text = f"{mark}{inline(block.text)}"
+                return f'<h3 class="bhead"{page_attribute}>{text}</h3>'
             case m.ListItem():
-                tag = "ol" if b.ordered else "ul"
-                out.append(f"<{tag}{attr}><li>"
-                           f"{mark}{inline(b.text)}</li></{tag}>")
+                tag = "ol" if block.ordered else "ul"
+                item = f"<li>{mark}{inline(block.text)}</li>"
+                return f"<{tag}{page_attribute}>{item}</{tag}>"
             case m.TableBlock():
-                rows = []
-                for i, row in enumerate(b.rows):
-                    tag = "th" if (b.has_header and i == 0) else "td"
-                    cells = "".join(f"<{tag}>{inline(c)}</{tag}>"
-                                    for c in row)
-                    rows.append(f"<tr>{cells}</tr>")
-                out.append(mark)
-                out.append(f'<table class="tb"{attr}>{"".join(rows)}</table>')
+                attributes = f'class="tb"{page_attribute}'
+                return f"{mark}<table {attributes}>{table_rows(block)}</table>"
             case m.ImageBlock():
-                out.append(f'{mark}<img src="{b.src}" alt="{escape(b.role)}"{attr}>')
+                attributes = f'src="{block.src}" alt="{escape(block.role)}"'
+                return f"{mark}<img {attributes}{page_attribute}>"
             case _:
-                raise TypeError(f"_render_blocks: {type(b)!r}")
-    return "".join(out)
+                message = f"_render_blocks: {type(block)!r}"
+                raise TypeError(message)
+
+    rendered = []
+    for block in blocks:
+        page = getattr(getattr(block, "prov", None), "page", None)
+        page_attribute = f' data-pg="{page}"' if page else ""
+        starts_page = page and last_page is not None and page > last_page
+        mark = page_number(page) if starts_page and page_marks else ""
+        rendered.append(render_block(block, page_attribute, mark))
+        # A block that runs over a page turn has marked the next page itself.
+        pages_seen = [last_page, page, *pages_in_markup(_markup(block))]
+        last_page = max(filter(None, pages_seen), default=None)
+    return "".join(rendered)
 
 
 def _render_endmatter(blocks: list) -> str:
@@ -362,7 +434,7 @@ def _render_opinion(op: m.Opinion, hm_sig: str = "") -> str:
     if op.signature:
         # Stacked '/s/ Name' lines keep their breaks — the page sets one
         # signer per line ('/s/ Ackerman /s/ Borrello' joined is wrong).
-        sig_html = _render_blocks(op.signature, True).replace(
+        sig_html = _render_blocks(op.signature, plain_paras=True).replace(
             " /s/ ", "<br>/s/ ")
         parts.append(f'<div class="sig">{sig_html}</div>')
     parts.append(_render_footnotes(op.footnotes))
@@ -446,13 +518,13 @@ def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "",
         mark = page_number(first) if mark_first else ""
         last_pg = first
         parts.append(f'<div class="byline">{mark}{inline_to_html(op.author)}</div>')
-    parts.append(_render_blocks(op.blocks, fn_ns=ns, last_pg=last_pg))
+    parts.append(_render_blocks(op.blocks, fn_ns=ns, last_page=last_pg))
     if op.signature:
         # Stacked '/s/ Name' lines keep their breaks — the page sets one
         # signer per line ('/s/ Ackerman /s/ Borrello' joined is wrong).
         last_pg = max([last_pg or 0, *pages_in_html(parts[-1])]) or None
         sig_html = _render_blocks(
-            op.signature, True, fn_ns=ns, last_pg=last_pg
+            op.signature, plain_paras=True, fn_ns=ns, last_page=last_pg
         ).replace(" /s/ ", "<br>/s/ ")
         parts.append(f'<div class="sig">{sig_html}</div>')
     seen = mark_slugs(
