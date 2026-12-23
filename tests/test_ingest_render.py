@@ -126,14 +126,14 @@ def _stripped(html: str) -> str:
 def test_page_labels_are_attributes_not_text():
     """'§3 of 4 the FAA' broke phrase search (courtlistener#8455)."""
     html = inline_to_html('§3 of <pagenumber value="4"/> the FAA')
-    assert 'data-label="4"' in html
+    assert 'label="4"></page-number>' in html
     assert _stripped(html) == "§3 of the FAA"
 
 
 def test_page_label_inside_a_word_moves_after_it():
     """A word hyphenated across the turn is never split by its marker."""
     html = inline_to_html('limited public fo-<pagenumber value="25"/>rum.” Our')
-    assert html.startswith("limited public fo-rum.”<span")
+    assert html.startswith("limited public fo-rum.” <page-number")
     assert _stripped(html) == "limited public fo-rum.” Our"
 
 
@@ -143,8 +143,60 @@ def test_page_break_between_blocks_has_no_text():
         m.Paragraph(text="unreasonable.", prov=m.Prov(1)),
         m.Paragraph(text="Sweeney later filed", prov=m.Prov(2))])
     html = render_opinion_ingest(op, ns="o1")
-    assert '<div class="pgbreak" data-pg="2" data-label="p. 2"></div>' in html
-    assert "p. 2" not in _stripped(html)
+    assert ('<p data-pg="2"><page-number citation-index="1" label="2">'
+            '</page-number>Sweeney') in html
+    assert "2" not in _stripped(html)
+
+
+def _labels(html: str) -> list[str]:
+    import re
+    return re.findall(r'<page-number [^>]*label="(\d+)"', html)
+
+
+def test_a_page_is_marked_once():
+    """A paragraph running onto page 10 marks it; the next block, also on
+    page 10, marked it again as 'p. 10' (centralia#76)."""
+    op = m.Opinion(type="majority", author="", blocks=[
+        m.Paragraph(text='at the <pagenumber value="10"/> time', prov=m.Prov(9)),
+        m.Paragraph(text="The Court ruled", prov=m.Prov(10)),
+        m.Paragraph(text="determine whether", prov=m.Prov(11))])
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["10", "11"]
+
+
+def test_a_block_out_of_page_order_is_not_marked():
+    """A block placed after a later page would repeat a page already past."""
+    op = m.Opinion(type="majority", author="", blocks=[
+        m.Paragraph(text="One.", prov=m.Prov(1)),
+        m.Paragraph(text="Three.", prov=m.Prov(3)),
+        m.Paragraph(text="Two.", prov=m.Prov(2))])
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["3"]
+
+
+def test_footnotes_carry_no_page_markers():
+    """The body marks the page; a note running over it would repeat the id."""
+    op = _writing()
+    op.footnotes[0].blocks = [
+        m.Paragraph(text='A note <pagenumber value="2"/> that', prov=m.Prov(1)),
+        m.Paragraph(text="runs on.", prov=m.Prov(2))]
+    html = render_opinion_ingest(op, ns="o1")
+    assert _labels(html) == []
+    assert "A note that" in _stripped(html)
+
+
+def test_a_page_starting_with_a_table_or_image_is_marked():
+    """Neither can hold the marker, so it stands just before them."""
+    op = m.Opinion(type="majority", author="", blocks=[
+        m.Paragraph(text="One.", prov=m.Prov(1)),
+        m.TableBlock(rows=[["a", "b"]], prov=m.Prov(2)),
+        m.ImageBlock(src="x.png", prov=m.Prov(3))])
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["2", "3"]
+
+
+def test_marker_touches_the_word_that_starts_the_page():
+    """As Harvard's does: 'at the *10time', not 'at the*10 time'."""
+    html = inline_to_html('at the <pagenumber value="10"/> time')
+    assert html.startswith("at the <page-number")
+    assert html.endswith("</page-number>time")
 
 
 def test_footnote_mark_stays_text_and_is_spaced_from_the_next_block():

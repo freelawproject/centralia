@@ -15,7 +15,8 @@ from html import escape
 from .. import model as m
 from ..sections import SECTIONS
 from .facsimile import render_hm_inline, render_hm_items
-from .inline import footnote_slug, inline_to_html, mark_slugs
+from .inline import (footnote_slug, inline_to_html, mark_slugs, page_number,
+                     pages_in_markup)
 
 _CSS = """
 /* A HIGHLIGHTER'S FILL, reproduced. The page painted a colour behind these
@@ -151,8 +152,6 @@ section.sec-headmatter, section.sec-endmatter {
 .rail.glyphs { display:flex; flex-direction:column; justify-content:space-between;
                font-family:inherit }
 .rail.open { width:14px }
-.pgbreak { font:600 10px system-ui,sans-serif; color:#999; text-align:center;
-           border-top:1px dashed #ccc; margin:.9em 0 .5em; padding-top:2px }
 [data-pg] { cursor:default }
 .rule { border-bottom:1.5px solid var(--ink); margin:.45em 0 }
 .rule.span-left { margin-right:50% } .rule.span-right { margin-left:50% }
@@ -176,9 +175,9 @@ table.tb { border-collapse:collapse; margin:.6em 0; max-width:100% } .tb td,.tb 
 .fn .lbl { font-weight:bold; min-width:1.4em; text-align:right }
 .fn p { text-indent:0; margin:.2em 0 }
 sup.fnmark { color:var(--accent); font-weight:bold }
-/* Page labels live in data-label, not in the text: drawn here. */
-.pg::before, .pgbreak::before { content:attr(data-label) }
-span.pg { font:600 10px system-ui,sans-serif; color:#fff; background:#b8b2c8;
+/* Page labels live in an attribute, not in the text: drawn here. */
+page-number::before { content:"p. " attr(label) }
+page-number { font:600 10px system-ui,sans-serif; color:#fff; background:#b8b2c8;
           border-radius:8px; padding:0 6px; margin:0 3px; vertical-align:2px }
 span.fr { display:block; text-align:right }
 span.ctr { display:block; text-align:center }
@@ -211,26 +210,33 @@ def block_newlines(html: str) -> str:
     return _BLOCK_START.sub("\n\\1", _BLOCK_END.sub("\\1\n", html))
 
 
-def _pgbreak(pg: int) -> str:
-    """A page turn between blocks. The label is an attribute, not text, so
-    an ingest stripping tags never reads 'p. 2' into the prose."""
-    return f'<div class="pgbreak" data-pg="{pg}" data-label="p. {pg}"></div>'
+def _markup(b) -> str:
+    """Every string of markup a block carries, table cells included."""
+    return " ".join(_block_texts([b]))
 
 
 def _render_blocks(blocks: list, plain_paras: bool = False,
-                   fn_ns: str | None = None) -> str:
+                   fn_ns: str | None = None, page_marks: bool = True) -> str:
     """Every block carries data-pg (its source page) so the viewer can sync
-    the original-PDF pane to the reader's position; a small chip marks each
-    page transition."""
+    the original-PDF pane to the reader's position.
+
+    Each page is marked once, where it starts: inside a paragraph the marker
+    is already in the text, and a page that starts with a new block is marked
+    at the beginning of that block, never on a line of its own.
+    ``page_marks=False`` marks none (see `inline_to_html`)."""
+    def inline(text: str) -> str:
+        return inline_to_html(text, fn_ns, page_marks=page_marks)
+
     out = []
     last_pg = None
     for b in blocks:
         pg = getattr(getattr(b, "prov", None), "page", None)
         attr = f' data-pg="{pg}"' if pg else ""
-        if pg and last_pg is not None and pg != last_pg:
-            out.append(_pgbreak(pg))
-        if pg:
-            last_pg = pg
+        mark = ""
+        if pg and page_marks and last_pg is not None and pg > last_pg:
+            mark = page_number(pg)
+        # A block that runs over a page turn has marked the next page itself.
+        last_pg = max([last_pg or 0, pg or 0, *pages_in_markup(_markup(b))]) or None
         match b:
             case m.Paragraph():
                 names = []
@@ -241,27 +247,28 @@ def _render_blocks(blocks: list, plain_paras: bool = False,
                 if getattr(b, "role", "") == "disposition":
                     names.append("disposition")
                 cls = f' class="{" ".join(names)}"' if names else ""
-                out.append(f"<p{cls}{attr}>{inline_to_html(b.text, fn_ns)}</p>")
+                out.append(f"<p{cls}{attr}>{mark}{inline(b.text)}</p>")
             case m.Blockquote():
                 out.append(f"<blockquote{attr}>"
-                           f"{inline_to_html(b.text, fn_ns)}</blockquote>")
+                           f"{mark}{inline(b.text)}</blockquote>")
             case m.Heading():
                 out.append(f'<h3 class="bhead"{attr}>'
-                           f"{inline_to_html(b.text, fn_ns)}</h3>")
+                           f"{mark}{inline(b.text)}</h3>")
             case m.ListItem():
                 tag = "ol" if b.ordered else "ul"
                 out.append(f"<{tag}{attr}><li>"
-                           f"{inline_to_html(b.text, fn_ns)}</li></{tag}>")
+                           f"{mark}{inline(b.text)}</li></{tag}>")
             case m.TableBlock():
                 rows = []
                 for i, row in enumerate(b.rows):
                     tag = "th" if (b.has_header and i == 0) else "td"
-                    cells = "".join(f"<{tag}>{inline_to_html(c, fn_ns)}</{tag}>"
+                    cells = "".join(f"<{tag}>{inline(c)}</{tag}>"
                                     for c in row)
                     rows.append(f"<tr>{cells}</tr>")
+                out.append(mark)
                 out.append(f'<table class="tb"{attr}>{"".join(rows)}</table>')
             case m.ImageBlock():
-                out.append(f'<img src="{b.src}" alt="{escape(b.role)}"{attr}>')
+                out.append(f'{mark}<img src="{b.src}" alt="{escape(b.role)}"{attr}>')
             case _:
                 raise TypeError(f"_render_blocks: {type(b)!r}")
     return "".join(out)
@@ -280,17 +287,17 @@ def _render_endmatter(blocks: list) -> str:
     last_pg = None
     for b in blocks:
         pg = getattr(getattr(b, "prov", None), "page", None)
-        if pg and last_pg is not None and pg != last_pg:
-            out.append(_pgbreak(pg))
-        if pg:
-            last_pg = pg
+        mark = ""
+        if pg and last_pg is not None and pg > last_pg:
+            mark = page_number(pg)
+        last_pg = max([last_pg or 0, pg or 0, *pages_in_markup(_markup(b))]) or None
         text = getattr(b, "text", None)
         if text is None:
-            out.append(_render_blocks([b]))
+            out.append(mark + _render_blocks([b]))
             continue
         attr = f' data-pg="{pg}"' if pg else ""
         out.append(f'<div class="hmrow al" data-role="counsel"{attr}>'
-                   f"{inline_to_html(text)}</div>")
+                   f"{mark}{inline_to_html(text)}</div>")
     return "".join(out)
 
 
@@ -315,7 +322,8 @@ def _render_footnotes(fns: list, fn_ns: str | None = None,
                 lbl = (f'<a class="lbl" href="#ref-{fn_ns}-{slug}">'
                        f"{escape(fn.label)}</a>")
         rows.append(f"{head}{lbl}"
-                    f"<div>{_render_blocks(fn.blocks, plain_paras=True)}</div></div>")
+                    f"<div>{_render_blocks(fn.blocks, plain_paras=True, page_marks=False)}"
+                    "</div></div>")
     return f'<div class="fns">{"".join(rows)}</div>'
 
 
