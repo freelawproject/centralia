@@ -490,15 +490,13 @@ def _hm_texts(items: list) -> list[str]:
     return out
 
 
-def _first_page(op: m.Opinion) -> int | None:
-    """The page a writing starts on."""
-    return next((b.prov.page for b in (*op.caption, *op.blocks, *op.signature)
-                 if getattr(b, "prov", None)), None)
-
-
-def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "",
-                          marked: frozenset[int] | set[int] = frozenset()) -> str:
-    """One writing as an INGEST stores it, not as the review page draws it.
+def render_opinion_ingest(
+    op: m.Opinion,
+    ns: str,
+    hm_sig: str = "",
+    marked: frozenset[int] | set[int] = frozenset(),
+) -> str:
+    """Render one writing as an INGEST stores it, not as the review page does.
 
     Three things separate it from `render_opinion` (the user, 2026-08-24,
     reviewing the CourtListener install: the chip badge duplicates the type
@@ -512,38 +510,105 @@ def render_opinion_ingest(op: m.Opinion, ns: str, hm_sig: str = "",
         links back, namespaced by ``ns`` because a host shows several
         writings on one page and each restarts its numbering at 1
 
-    ``hm_sig`` is `_hm_signature(doc)`, for the same announcement-vs-byline
-    dedupe `_render_opinion` does.
+    The page the writing starts on is marked at its first words, unless an
+    earlier writing already marked it.
 
-    The page the writing starts on is marked at its first words, unless it is
-    in ``marked``: the pages an earlier writing already marked, when this one
-    starts partway down the page where that one ended.
+    Args:
+        op: The writing to render.
+        ns: The namespace of its footnote anchors.
+        hm_sig: `_hm_signature(doc)`, for the same announcement-vs-byline
+            dedupe `_render_opinion` does.
+        marked: The pages earlier writings already marked, for a writing
+            that starts partway down the page where the last one ended.
+
+    Returns:
+        The writing as HTML.
     """
-    first = _first_page(op)
-    mark_first = first is not None and first not in marked
-    last_pg = 0 if mark_first else first
-    parts = ['<div class="opinion">']
-    if op.caption:
-        parts.append(render_hm_inline(op.caption, fn_ns=ns))
-    _same = op.author and hm_sig and "".join(
-        _TAG.sub("", op.author).split()) in hm_sig
-    if op.author and not _same:
-        mark = page_number(first) if mark_first else ""
-        last_pg = first
-        parts.append(f'<div class="byline">{mark}{inline_to_html(op.author)}</div>')
-    parts.append(_render_blocks(op.blocks, fn_ns=ns, last_page=last_pg))
-    if op.signature:
-        # Stacked '/s/ Name' lines keep their breaks — the page sets one
-        # signer per line ('/s/ Ackerman /s/ Borrello' joined is wrong).
-        last_pg = max([last_pg or 0, *pages_in_html(parts[-1])]) or None
-        sig_html = _render_blocks(
-            op.signature, plain_paras=True, fn_ns=ns, last_page=last_pg
-        ).replace(" /s/ ", "<br>/s/ ")
-        parts.append(f'<div class="sig">{sig_html}</div>')
-    seen = mark_slugs(
-        _block_texts([*op.blocks, *op.signature]) + _hm_texts(op.caption))
-    parts.append(_render_footnotes(op.footnotes, fn_ns=ns, seen=seen))
-    parts.append("</div>")
+
+    def is_byline_shown() -> bool:
+        """Tell whether the byline is printed above the text.
+
+        Returns:
+            False without an author, or when the headmatter already
+            announces the same one.
+        """
+        if not op.author:
+            return False
+        author = "".join(_TAG.sub("", op.author).split())
+        return not hm_sig or author not in hm_sig
+
+    def find_first_page(*, byline_shown: bool) -> int | None:
+        """Find the page the writing starts on.
+
+        A byline can be the last line of a page, with the text starting on
+        the next one. Its page counts only when the byline is shown and its
+        source lines are known: without them, `author_prov` can be just the
+        default, page 1.
+
+        Args:
+            byline_shown: Whether the byline is printed above the text.
+
+        Returns:
+            The earlier of the byline's page and the first block's page, or
+            None when neither is known.
+        """
+        blocks = (*op.caption, *op.blocks, *op.signature)
+        sources = [getattr(block, "prov", None) for block in blocks]
+        pages = [source.page for source in sources if source][:1]
+        if byline_shown and op.author_prov.line_ids:
+            pages.append(op.author_prov.page)
+        return min(pages, default=None)
+
+    def render_signature(last_page: int | None) -> str:
+        """Render the signature, one signer per line as the page sets them.
+
+        Stacked '/s/ Name' lines keep their breaks: '/s/ Ackerman /s/
+        Borrello' joined is wrong.
+
+        Args:
+            last_page: The last page marked before the signature.
+
+        Returns:
+            The signature as HTML, or '' without one.
+        """
+        if not op.signature:
+            return ""
+        signature = _render_blocks(
+            op.signature,
+            plain_paras=True,
+            fn_ns=ns,
+            last_page=last_page,
+        )
+        signature = signature.replace(" /s/ ", "<br>/s/ ")
+        return f'<div class="sig">{signature}</div>'
+
+    byline_shown = is_byline_shown()
+    first_page = find_first_page(byline_shown=byline_shown)
+    last_page = first_page
+    mark = ""
+    if first_page is not None and first_page not in marked:
+        mark = page_number(first_page)
+
+    byline = ""
+    if byline_shown:
+        byline = f'<div class="byline">{mark}{inline_to_html(op.author)}</div>'
+    elif mark:
+        last_page = 0  # No byline to hold the marker: the first block does.
+
+    body = _render_blocks(op.blocks, fn_ns=ns, last_page=last_page)
+    pages_seen = [last_page, *pages_in_html(body)]
+    last_page = max(filter(None, pages_seen), default=None)
+
+    markups = _block_texts([*op.blocks, *op.signature]) + _hm_texts(op.caption)
+    parts = [
+        '<div class="opinion">',
+        render_hm_inline(op.caption, fn_ns=ns),
+        byline,
+        body,
+        render_signature(last_page),
+        _render_footnotes(op.footnotes, fn_ns=ns, seen=mark_slugs(markups)),
+        "</div>",
+    ]
     return block_newlines("".join(parts))
 
 

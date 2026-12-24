@@ -220,6 +220,50 @@ def test_byline_and_signature_pages_are_tracked():
     assert _labels(render_opinion_ingest(op, ns="o1")) == ["1", "2", "3"]
 
 
+def _byline_and_text(byline: m.Prov, *text_pages: int) -> m.Opinion:
+    """A writing with its byline and its paragraphs on the given pages."""
+    return m.Opinion(
+        type="dissent", author="LEE, J.", author_prov=byline,
+        blocks=[m.Paragraph(text=f"Text {page}.", prov=m.Prov(page))
+                for page in text_pages])
+
+
+def test_a_byline_ending_a_page_is_marked_with_its_own_page():
+    """The byline is the last line of page 1, the text starts on page 2."""
+    op = _byline_and_text(m.Prov(1, ("line",)), 2)
+    html = render_opinion_ingest(op, ns="o1")
+    assert _labels(html) == ["1", "2"]
+    assert 'label="1"></page-number>LEE, J.' in html
+    assert 'label="2"></page-number>Text 2.' in html
+
+
+def test_a_byline_on_a_page_already_marked_leaves_the_next_page_to_the_text():
+    """The writing before ended on page 1, where this byline is."""
+    op = _byline_and_text(m.Prov(1, ("line",)), 2)
+    html = render_opinion_ingest(op, ns="o2", marked={1})
+    assert _labels(html) == ["2"]
+    assert 'label="2"></page-number>Text 2.' in html
+
+
+def test_a_byline_without_source_lines_does_not_choose_the_page():
+    """Its page is only the default, page 1, not where it was read."""
+    op = _byline_and_text(m.Prov(1), 5)
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["5"]
+
+
+def test_a_byline_after_the_first_block_does_not_hide_its_page():
+    """A heading on page 1 comes before a byline read on page 2."""
+    op = _byline_and_text(m.Prov(2, ("line",)), 1, 2)
+    assert _labels(render_opinion_ingest(op, ns="o1")) == ["1", "2"]
+
+
+def test_a_hidden_byline_does_not_choose_the_page():
+    """The headmatter already shows the author, so only the text is marked."""
+    op = _byline_and_text(m.Prov(1, ("line",)), 2)
+    html = render_opinion_ingest(op, ns="o1", hm_sig="LEE,J.")
+    assert _labels(html) == ["2"]
+
+
 def test_a_page_shared_with_the_writing_before_is_not_marked_again():
     """The dissent starts partway down the page the majority ended on."""
     assert _labels(render_opinion_ingest(_writing(), ns="o2", marked={1})) == []
