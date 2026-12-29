@@ -275,11 +275,11 @@ def page_labels_prelim(model: PdfModel, **_: object) -> dict[str, Any]:
         model: The PDF model, as `pdfio` reads it.
 
     Returns:
-        'labels', the U. S. Reports page of each PDF page.
+        'labels', the U. S. Reports page of each PDF page, and 'warnings'.
         The cover and the Reporter's Note, outside the range, get no label,
         and neither does a page whose folio contradicts the count. One
-        contradiction puts the count itself in doubt, so the pages without a
-        folio get no label either. There are no
+        contradiction puts the count itself in doubt, so it is warned about
+        and the pages without a folio get no label either. There are no
         labels when the cover names no range.
     """
 
@@ -312,7 +312,7 @@ def page_labels_prelim(model: PdfModel, **_: object) -> dict[str, Any]:
     ranges = (_PAGES.match(_norm(row.plain)) for row in _rows(cover))
     printed_range = next(filter(None, ranges), None)
     if printed_range is None:
-        return {"labels": {}}
+        return {"labels": {}, "warnings": []}
     first = int(printed_range[1])
     last = int(printed_range[2] or first)
 
@@ -330,10 +330,19 @@ def page_labels_prelim(model: PdfModel, **_: object) -> dict[str, Any]:
         for number, label in counted.items()
         if label in printed[number]
     }
-    contradicted = any(
-        printed[number] and number not in confirmed for number in counted
+    contradicted = [
+        number
+        for number in counted
+        if printed[number] and number not in confirmed
+    ]
+    if not contradicted:
+        return {"labels": counted, "warnings": []}
+    warning = (
+        f"preliminary print: {len(contradicted)} printed page number(s) "
+        f"contradict the cover's range, the first on PDF page "
+        f"{contradicted[0]}; unconfirmed pages have no page marker"
     )
-    return {"labels": confirmed if contradicted else counted}
+    return {"labels": confirmed, "warnings": [warning]}
 
 
 @decider("syllabus.pages", court=PAPER)

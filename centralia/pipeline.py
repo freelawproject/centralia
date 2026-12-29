@@ -628,6 +628,7 @@ def _extract_model(model, court_id: str, pdf_path) -> ExtractionResult:
     _pages = court_decides("pages.labels", court_id, trace, model=model)
     if _pages is not NOTHING:
         meta.page_labels = _pages["labels"]
+        doc.warnings.extend(_pages["warnings"])
 
     # 2 triage — a scan is a SUCCESS status, not a failure. But a scan WITH
     # a substantial text layer (OCR) holds a parseable opinion: extract it
