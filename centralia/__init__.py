@@ -40,7 +40,8 @@ from .render import (opinion_text, render_body, render_casebody,
 from .render.facsimile import render_hm_inline, render_hm_items
 from .render.html import (_hm_signature, _hm_texts, block_newlines,
                           render_opinion_ingest)
-from .render.inline import footnote_slug, inline_to_html, mark_slugs, pages_in_html
+from .render.inline import (footnote_slug, inline_to_html, mark_slugs,
+                            pages_in_html, relabel_pages)
 
 __all__ = [
     "read", "extract", "ExtractionResult", "released_courts",
@@ -586,6 +587,11 @@ def read(
         "casebody": render_casebody(document),
         "warnings": list(document.warnings),
     }
+    if document.meta.page_labels is not None:
+        reading = {
+            key: relabel_pages(value, document.meta.page_labels)
+            for key, value in reading.items()
+        }
     if include_document:
         reading["document"] = document
     return reading
