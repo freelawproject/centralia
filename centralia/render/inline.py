@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import re
 
+# Any part of what `centralia.read` returns, down to a single string.
+type ReadValue = (
+    str | int | float | list[ReadValue] | dict[str, ReadValue] | None
+)
+
 PAGE_MARKER = re.compile(r'<pagenumber value="([^"]*)"\s*/>')
 FOOTNOTE_MARK = re.compile(r"<footnotemark>([^<]*)</footnotemark>")
 # A page marker INSIDE a word: a word the page hyphenated across the turn
@@ -22,6 +27,11 @@ PAGE_MARKER_BETWEEN_WORDS = re.compile(
 )
 # The marker `page_number` writes.
 RENDERED_PAGE_MARKER = re.compile(r'<page-number [^>]*label="(\d+)"')
+# A whole marker, rendered or still in the model's vocabulary.
+ANY_PAGE_MARKER = re.compile(
+    r'(<pagenumber value=")(\d+)("\s*/>)'
+    r'|(<page-number [^>]*label=")(\d+)("></page-number>)',
+)
 
 
 def footnote_slug(label: str) -> str:
@@ -104,6 +114,51 @@ def pages_in_html(html: str) -> list[int]:
         The page numbers, in order.
     """
     return [int(page) for page in RENDERED_PAGE_MARKER.findall(html)]
+
+
+def relabel_pages(
+    value: ReadValue,
+    page_labels: dict[int, int],
+) -> ReadValue:
+    """Show the page a citation uses in every page marker.
+
+    `read` calls it last, on its finished result. The renderers know nothing
+    of it: they work in PDF pages, which decide where a page is marked.
+
+    Args:
+        value: A string, or the dicts and lists that hold it; a number or
+            None has no markers. The markers can be rendered or in the
+            model's vocabulary.
+        page_labels: The page to show for each PDF page (see
+            `m.Meta.page_labels`).
+
+    Returns:
+        The value with its markers relabeled. A marker whose page is
+        unknown is removed: a PDF page in its place would look citable.
+
+    Examples:
+        >>> relabel_pages(['of <pagenumber value="6"/> the'], {6: 635})
+        ['of <pagenumber value="635"/> the']
+        >>> relabel_pages(page_number(6) + "The", {})
+        'The'
+    """
+
+    def relabel(match: re.Match[str]) -> str:
+        """Write the marker with its new number, or '' if it is unknown."""
+        start, page, end = filter(None, match.groups())
+        label = page_labels.get(int(page))
+        return "" if label is None else f"{start}{label}{end}"
+
+    if isinstance(value, str):
+        return ANY_PAGE_MARKER.sub(relabel, value)
+    if isinstance(value, dict):
+        return {
+            key: relabel_pages(item, page_labels)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [relabel_pages(item, page_labels) for item in value]
+    return value
 
 
 def pages_in_markup(markup: str) -> list[int]:
