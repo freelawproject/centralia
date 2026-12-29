@@ -620,7 +620,14 @@ def _extract_model(model, court_id: str, pdf_path) -> ExtractionResult:
         meta.paper = _paper
         court_id = _paper
         profile = get_profile(court_id)
+
     doc = m.Document(meta=meta)
+
+    # WHICH PAGE A CITATION USES, where the paper has its own numbering. A
+    # paper that has one and cannot read it gives no labels: no page is marked.
+    _pages = court_decides("pages.labels", court_id, trace, model=model)
+    if _pages is not NOTHING:
+        meta.page_labels = _pages["labels"]
 
     # 2 triage — a scan is a SUCCESS status, not a failure. But a scan WITH
     # a substantial text layer (OCR) holds a parseable opinion: extract it

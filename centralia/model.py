@@ -416,6 +416,11 @@ class Meta:
     # 'scotus.prelim' for a U.S. Reports preliminary print. "" is the court's
     # usual paper. See `courts.PAPERS`.
     paper: str = ""
+    # THE CITABLE PAGE OF EACH PDF PAGE: {6: 635} on a preliminary print. Only
+    # page markers show it; every `Prov.page` is a PDF page.
+    #   None          the paper has no citable pages: markers show the PDF page
+    #   page missing  its citable page is unknown: it gets no marker
+    page_labels: dict[int, int] | None = None
     # THE ADMINISTRATIVE OFFICE FORM this paper is, where it says so — 'AO
     # 245B', 'AO 472', 'GAS245B'. A form is filled in, not written: its words
     # are the AO's and the blanks are the court's, so a consumer that treats

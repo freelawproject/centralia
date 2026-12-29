@@ -40,6 +40,7 @@ the writings are core's, exactly as for any other court.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING, Any
 
 from .. import model as m
 from ..profile import CourtProfile
@@ -47,6 +48,9 @@ from ..resolve.bylines import BylineGrammar
 from ..resolve.evidence import NOTHING, decider
 from ..resolve.headmatter import _hm_line
 from . import register_paper
+
+if TYPE_CHECKING:
+    from ..pdfio.model import PageModel, PdfModel
 
 PAPER = "scotus.prelim"
 
@@ -105,7 +109,7 @@ _DATE_IN_ROW = re.compile(
     r"\b(Argued|Submitted|Reargued|Decided|Filed)\b[^A-Za-z0-9]{0,4}"
     r"([A-Z][a-z]+\.?\s+\d{1,2},?\s+\d{4})")
 _VOLUME = re.compile(r"^Volume\s+(\d+)\s+U\.\s*S\.")
-_PAGES = re.compile(r"^Pages?\s+(\d+)")
+_PAGES = re.compile(r"^Pages?\s+(\d+)(?:\s*[–—-]\s*(\d+))?")
 # 'Together with No. 24–657, TikTok Inc. …' / 'No. 22, Orig., …': the
 # dockets, up to the first comma that is not followed by another docket.
 _TOGETHER = re.compile(
@@ -255,6 +259,81 @@ def _sides(caption: str) -> list[str]:
             # 'et al.' keeps its period, as the slip's 'ET AL.' does.
             return [s.strip().rstrip(", ") for s in (left, right)]
     return []
+
+
+@decider("pages.labels", court=PAPER)
+def page_labels_prelim(model: PdfModel, **_: object) -> dict[str, Any]:
+    """Number the print's pages as the U. S. Reports does.
+
+    The cover, PDF page 1, names the range ('Pages 631-650') and the case
+    opens on PDF page 2, so each page counts one on from the first. The
+    folio in the running head confirms the count. A page can print none and
+    still be counted: the first of a volume (593 U. S. 1) or a full-page
+    figure (596 U. S. 260).
+
+    Args:
+        model: The PDF model, as `pdfio` reads it.
+
+    Returns:
+        'labels', the U. S. Reports page of each PDF page.
+        The cover and the Reporter's Note, outside the range, get no label,
+        and neither does a page whose folio contradicts the count. One
+        contradiction puts the count itself in doubt, so the pages without a
+        folio get no label either. There are no
+        labels when the cover names no range.
+    """
+
+    def head_numbers(page: PageModel) -> set[int]:
+        """Read the numbers that open a line of the running head's first row.
+
+        The folio is a line of its own ('635') or opens the title's
+        ('70 NATIONAL COLLEGIATE ATHLETIC ASSN. v. ALSTON'). A title can
+        open on a number too ('303 CREATIVE LLC v. ELENIS').
+
+        Args:
+            page: The page to read.
+
+        Returns:
+            The numbers, or an empty set without a running head.
+        """
+        head_share = 0.2  # the running head is in the page's top fifth
+        same_row = 2.0  # points between the tops of lines on one row
+        rows = [
+            row for row in _rows(page) if row.top <= page.height * head_share
+        ]
+        first_row = [row for row in rows if row.top <= rows[0].top + same_row]
+        return {
+            int(number)
+            for row in first_row
+            for number in re.findall(r"^\d+(?=\s|$)", _norm(row.plain))
+        }
+
+    cover, *case_pages = model.pages
+    ranges = (_PAGES.match(_norm(row.plain)) for row in _rows(cover))
+    printed_range = next(filter(None, ranges), None)
+    if printed_range is None:
+        return {"labels": {}}
+    first = int(printed_range[1])
+    last = int(printed_range[2] or first)
+
+    counted = {
+        page.number: label
+        for page, label in zip(
+            case_pages,
+            range(first, last + 1),
+            strict=False,
+        )
+    }
+    printed = {page.number: head_numbers(page) for page in case_pages}
+    confirmed = {
+        number: label
+        for number, label in counted.items()
+        if label in printed[number]
+    }
+    contradicted = any(
+        printed[number] and number not in confirmed for number in counted
+    )
+    return {"labels": confirmed if contradicted else counted}
 
 
 @decider("syllabus.pages", court=PAPER)
