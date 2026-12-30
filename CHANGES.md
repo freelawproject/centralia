@@ -1,5 +1,33 @@
 # Changes
 
+## 0.0.11
+
+### Changed
+
+- The ingest HTML marks pages with empty
+  `<page-number citation-index="1" label="N">` elements, the element Harvard
+  opinions use, in place of the visible `p. N` page labels. Each page is
+  marked once, at the word that starts it; footnotes carry no markers. This
+  changes the output format, and opinions already ingested keep the old
+  markers until they are ingested again (#75, #77).
+- SCOTUS preliminary prints are marked with their U.S. Reports page numbers
+  instead of PDF positions. A page whose number is uncertain gets no marker,
+  and the record is sent to `review` with a warning. `data-pg` and the `page`
+  fields are still PDF pages (#80).
+- Extraction no longer runs the contents-row scan on paragraphs with no dot
+  leader, which cuts federal appellate extraction time by about 37%. The
+  output is the same (#73).
+
+### Fixed
+
+- Stripping the tags from the ingest HTML no longer glues words together
+  across blocks or puts page numbers into the text: every block ends in a
+  newline, and a footnote label is spaced from its note (#75).
+- A byline that wraps onto more lines is read whole, so its last line no
+  longer opens the body and the opinion gets the right type (#74).
+- A SCOTUS footnote that runs onto the next page under a typed separator
+  keeps its continuation instead of losing it to the body (#72).
+
 ## 0.0.10
 
 ### Changed
