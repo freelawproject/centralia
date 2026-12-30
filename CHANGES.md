@@ -1,5 +1,24 @@
 # Changes
 
+## 0.0.10
+
+### Changed
+
+- Line-end hyphens are decided in one place, `centralia.resolve.hyphens`, from
+  the document's own words, the shape of the break and a bundled compound
+  list. With no evidence the word is now joined, not left hyphenated (#70).
+
+### Fixed
+
+- A word broken at a line end no longer keeps the line's hyphen (`ac-tivity`,
+  `re-manded`), in body text and footnotes. Real compounds (`two-step`) keep
+  theirs (#70).
+- A word broken across a page turn is mended, even in italics or bold (#70).
+- Header rows in scotus, cafc, cavc, cit, uscfc and olc follow the same rule
+  (#70).
+- A SCOTUS caption name that wraps at its own hyphen no longer gains a space
+  (`THYSSEN- BORNEMISZA`) (#70).
+
 ## 0.0.9
 
 ### Fixed
