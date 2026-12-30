@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from centralia.model import Document
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -197,6 +201,26 @@ def cmd_compare(args: list[str]) -> int:
     return 0
 
 
+def _show_citable_pages(html: str, document: Document) -> str:
+    """Show the pages a citation uses, as `centralia.read` does.
+
+    The renderers write PDF pages. On a preliminary print, a reviewer has to
+    see the U. S. Reports page the PDF prints and the ingest stores.
+
+    Args:
+        html: The rendered document.
+        document: The document it was rendered from.
+
+    Returns:
+        The HTML, unchanged for a paper without citable pages.
+    """
+    from centralia.render.inline import relabel_pages
+
+    if document.meta.page_labels is None:
+        return html
+    return relabel_pages(html, document.meta.page_labels)
+
+
 def cmd_extract(args: list[str]) -> int:
     """Extract one file and render review HTML.
 
@@ -237,13 +261,13 @@ def cmd_extract(args: list[str]) -> int:
     out_dir = OUTPUT_DIR / court
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{pdf.stem}.html"
-    out.write_text(render_html(doc))
+    out.write_text(_show_citable_pages(render_html(doc), doc))
     print(f"{result.status} | {doc.meta.doc_type} | "
           f"{len(doc.opinions)} opinions | -> {out}")
     print(f"  open it:  open {out}")
     if "--xml" in args:
         x = out_dir / f"{pdf.stem}.xml"
-        x.write_text(render_casebody(doc))
+        x.write_text(_show_citable_pages(render_casebody(doc), doc))
         print(f"casebody -> {x}")
     for decision in result.trace.decisions:
         if decision.value is not None:
@@ -313,8 +337,9 @@ def cmd_render(args: list[str]) -> int:
         for pdf in pdfs:
             try:
                 result = extract(str(pdf), court)
+                html = render_html(result.document)
                 (out_dir / f"{pdf.stem}.html").write_text(
-                    render_html(result.document))
+                    _show_citable_pages(html, result.document))
                 counts[result.status] += 1
             except Exception as e:  # noqa: BLE001
                 counts["error"] += 1

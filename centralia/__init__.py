@@ -26,7 +26,9 @@ import dataclasses as _dc
 import enum as _enum
 import os as _os
 import tempfile as _tempfile
-from typing import Any
+from contextlib import suppress as _suppress
+from pathlib import Path as _Path
+from typing import Any, BinaryIO
 
 from .courts import PROFILES
 from .dates import all_iso, to_iso
@@ -38,7 +40,8 @@ from .render import (opinion_text, render_body, render_casebody,
 from .render.facsimile import render_hm_inline, render_hm_items
 from .render.html import (_hm_signature, _hm_texts, block_newlines,
                           render_opinion_ingest)
-from .render.inline import footnote_slug, inline_to_html, mark_slugs, pages_in_html
+from .render.inline import (footnote_slug, inline_to_html, mark_slugs,
+                            pages_in_html, relabel_pages)
 
 __all__ = [
     "read", "extract", "ExtractionResult", "released_courts",
@@ -449,10 +452,14 @@ def _diagnostics(doc: Document, status: str) -> dict:
     }
 
 
-def read(src, court_id: str, *,
-         include_document: bool = False,
-         allow_pending: bool = False) -> dict:
-    """Read one PDF. ``src`` is a path, bytes, or a binary file object.
+def read(
+    src: str | _os.PathLike[str] | bytes | BinaryIO,
+    court_id: str,
+    *,
+    include_document: bool = False,
+    allow_pending: bool = False,
+) -> dict:
+    """Read one PDF.
 
     THE COURT ID IS CHECKED, and both ways of getting it wrong now fail loudly
     instead of quietly reading worse:
@@ -467,27 +474,77 @@ def read(src, court_id: str, *,
 
     Nothing else is gated: `harness.cli extract`, `render`, the guard and the
     viewer all read every court, released or not.
+
+    Args:
+        src: The PDF, as a path, bytes, or a binary file object.
+        court_id: The court that issued it, as `centralia.courts` names it.
+        include_document: True adds the typed `Document` under 'document'.
+        allow_pending: True reads a court that is not released yet.
+
+    Returns:
+        The reading, JSON-safe unless it includes the document. The module's
+        docstring describes its main keys.
+
+    Raises:
+        UnknownCourt: No court has this id.
+        CourtNotReleased: The court is not released, and `allow_pending` is
+            False.
     """
-    if court_id not in PROFILES:
-        raise UnknownCourt(
-            f"{court_id!r} is not a registered court id; "
-            f"{len(PROFILES)} are. Did you mean a sibling court?")
-    if court_id not in RELEASED and not allow_pending:
-        n, seen, bad = HELD_BACK.get(court_id, (0, 0, 0))
-        raise CourtNotReleased(
-            f"{court_id!r} is not released yet ({seen}/{n} records reviewed, "
-            f"{bad} marked bad). Pass allow_pending=True to read it anyway.")
-    path, is_temp = _as_path(src)
-    try:
-        result = extract(path, court_id)
-    finally:
-        if is_temp:
-            try:
-                _os.unlink(path)
-            except OSError:
-                pass
-    doc = result.document
-    out = {
+
+    def check_court() -> None:
+        """Refuse a court that is unknown or not released yet.
+
+        Raises:
+            UnknownCourt: No court has this id.
+            CourtNotReleased: The court is not released, and `allow_pending`
+                is False.
+        """
+        if court_id not in PROFILES:
+            message = (
+                f"{court_id!r} is not a registered court id; "
+                f"{len(PROFILES)} are. Did you mean a sibling court?"
+            )
+            raise UnknownCourt(message)
+        if court_id not in RELEASED and not allow_pending:
+            total, reviewed, bad = HELD_BACK.get(court_id, (0, 0, 0))
+            message = (
+                f"{court_id!r} is not released yet ({reviewed}/{total} "
+                f"records reviewed, {bad} marked bad). Pass "
+                "allow_pending=True to read it anyway."
+            )
+            raise CourtNotReleased(message)
+
+    def extract_source() -> ExtractionResult:
+        """Extract the PDF, removing the temporary copy if one was made.
+
+        Returns:
+            The extraction's result.
+        """
+        path, is_temporary = _as_path(src)
+        try:
+            return extract(path, court_id)
+        finally:
+            if is_temporary:
+                with _suppress(OSError):
+                    _Path(path).unlink()
+
+    def prose_section(blocks: list) -> dict[str, list[str]]:
+        """Give a section of flowing prose as words and as markup.
+
+        Args:
+            blocks: The section's blocks, in reading order.
+
+        Returns:
+            One entry per block, under 'text' and under 'html'.
+        """
+        markups = [getattr(block, "text", "") for block in blocks]
+        return {"text": [_bare(markup) for markup in markups], "html": markups}
+
+    check_court()
+    result = extract_source()
+    document = result.document
+    prose_names = ("syllabus", "headnotes", "summary", "signature", "trailer")
+    reading: dict = {
         "status": result.status,
         "court_id": court_id,
         # WHICH FORM THIS PAPER IS, or None where a judge wrote it. Stands
@@ -496,12 +553,11 @@ def read(src, court_id: str, *,
         # an ingest has to see it before it reads anything else: on a form,
         # `cluster` holds what the caption walk made of a grid of labelled
         # blanks. `diagnostics.is_form` is the same answer as a boolean.
-        "form": doc.meta.form or None,
-        "versions": {"centralia": __version__,
-                     **dict(result.versions)},
-        "cluster": _cluster(doc),
-        "opinions": _opinions(doc),
-        "headmatter": _headmatter(doc),
+        "form": document.meta.form or None,
+        "versions": {"centralia": __version__, **dict(result.versions)},
+        "cluster": _cluster(document),
+        "opinions": _opinions(document),
+        "headmatter": _headmatter(document),
         # THE SIBLING SECTIONS, words and markup both. `attorneys` is the
         # appearances block — the counsel the page prints, which `cluster`
         # carries only as the court's own one-line summary.
@@ -509,28 +565,33 @@ def read(src, court_id: str, *,
         # cover — not prose. `sections.py` names it 'endmatter' over
         # `doc.attorneys`; flattened in with the flowing sections its roles
         # were lost (the user, 2026-08-21: 'also endmatter is a thing').
-        "endmatter": _hm_block(doc.attorneys,
-                               render_hm_items(doc.attorneys)),
+        "endmatter": _hm_block(
+            document.attorneys,
+            render_hm_items(document.attorneys),
+        ),
         # The sections that really are flowing prose.
-        "sections": {name: {"text": [_bare(getattr(b, "text", ""))
-                                     for b in getattr(doc, name)],
-                            "html": [getattr(b, "text", "")
-                                     for b in getattr(doc, name)]}
-                     for name in ("syllabus", "headnotes", "summary",
-                                  "signature", "trailer")
-                     if getattr(doc, name)},
+        "sections": {
+            name: prose_section(blocks)
+            for name in prose_names
+            if (blocks := getattr(document, name))
+        },
         # AUDITABLE, not merely reported. Each removal says what it was,
         # what it said, and WHERE IT STOOD — page, box and the source line
         # ids — so a reader can put it back on the sheet and check the call
         # (the user, 2026-08-22: 'i want to be able to sorta let someone
         # audit it').
-        "removed": [_placed_row(d) for d in doc.dropped],
-        "diagnostics": _diagnostics(doc, result.status),
-        "html": render_body(doc),
-        "review_html": render_html(doc),
-        "casebody": render_casebody(doc),
-        "warnings": list(doc.warnings),
+        "removed": [_placed_row(row) for row in document.dropped],
+        "diagnostics": _diagnostics(document, result.status),
+        "html": render_body(document),
+        "review_html": render_html(document),
+        "casebody": render_casebody(document),
+        "warnings": list(document.warnings),
     }
+    if document.meta.page_labels is not None:
+        reading = {
+            key: relabel_pages(value, document.meta.page_labels)
+            for key, value in reading.items()
+        }
     if include_document:
-        out["document"] = doc
-    return out
+        reading["document"] = document
+    return reading
