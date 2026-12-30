@@ -124,7 +124,7 @@ tr.lost td.s { color:#b3372f }
 .body .fns { border-top:1px solid #ddd; margin-top:1em; padding-top:.6em;
              font-size:.88em }
 .body .fn { display:flex; gap:.5em } .body .fn .lbl { color:#777 }
-.body .pg { display:none } .body .pgbreak { display:none }
+.body page-number { display:none }
 .body .byline { font-variant:small-caps; margin:.4em 0 }
 .body .sig { margin-top:1em; font-style:italic }
 pre.x { font:11.5px/1.45 ui-monospace,Menlo,monospace; background:#f7f6f4;
