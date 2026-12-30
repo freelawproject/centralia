@@ -11,6 +11,11 @@ import re
 
 _PAGENUM = re.compile(r'<pagenumber value="([^"]*)"\s*/>')
 _FNMARK = re.compile(r"<footnotemark>([^<]*)</footnotemark>")
+# A page marker INSIDE a word: a word the page hyphenated across the turn
+# ('fo-' / 'rum'). The marker moves past the rest of the word.
+_PAGENUM_IN_WORD = re.compile(r'(?<=[^\s>])(<pagenumber value="[^"]*"\s*/>)([^\s<]+)')
+# A page marker BETWEEN words, with the spaces around it.
+_PAGENUM_SPACED = re.compile(r' *(<pagenumber value="[^"]*"\s*/>) +| +(<pagenumber value="[^"]*"\s*/>)')
 
 
 def footnote_slug(label: str) -> str:
@@ -48,10 +53,21 @@ def inline_to_html(markup: str, fn_ns: str | None = None) -> str:
     one page, each restarting its notes at 1, cannot collide. Without it,
     the mark stays the inert review-page <sup>, whose linking the viewer
     does not need.
+
+    THE PAGE LABEL IS AN ATTRIBUTE, NOT TEXT. An ingest that strips the
+    tags read '§3 of 4 the FAA', and the phrase search missed it
+    (freelawproject/courtlistener#8455). The marker is now empty, its label
+    in `data-label` for a stylesheet to draw (`content: attr(data-label)`).
+    Stripped, it must leave the words as the court wrote them, so it hugs
+    the word before it with one space after, and a marker inside a word the
+    page hyphenated across the turn moves to the end of that word.
     """
     s = markup or ""
-    s = _PAGENUM.sub(lambda mo: f'<span class="pg" title="page {mo.group(1)}">'
-                                f"{mo.group(1)}</span>", s)
+    s = _PAGENUM_IN_WORD.sub(r"\2\1", s)
+    s = _PAGENUM_SPACED.sub(lambda mo: f"{mo.group(1) or mo.group(2)} ", s)
+    s = _PAGENUM.sub(lambda mo: f'<span class="pg" data-pg="{mo.group(1)}" '
+                                f'data-label="{mo.group(1)}" '
+                                f'title="page {mo.group(1)}"></span>', s)
     if fn_ns:
         s = _FNMARK.sub(
             lambda mo: (

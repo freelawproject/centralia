@@ -116,6 +116,75 @@ def test_inline_without_namespace_is_unchanged():
     assert s == 'x<sup class="fnmark">4</sup>'
 
 
+def _stripped(html: str) -> str:
+    """What CourtListener indexes: tags dropped, nothing put in their place."""
+    import re
+    from html import unescape
+    return unescape(re.sub(r"<[^>]+>", "", html))
+
+
+def test_page_labels_are_attributes_not_text():
+    """'§3 of 4 the FAA' broke phrase search (courtlistener#8455)."""
+    html = inline_to_html('§3 of <pagenumber value="4"/> the FAA')
+    assert 'data-label="4"' in html
+    assert _stripped(html) == "§3 of the FAA"
+
+
+def test_page_label_inside_a_word_moves_after_it():
+    """A word hyphenated across the turn is never split by its marker."""
+    html = inline_to_html('limited public fo-<pagenumber value="25"/>rum.” Our')
+    assert html.startswith("limited public fo-rum.”<span")
+    assert _stripped(html) == "limited public fo-rum.” Our"
+
+
+def test_page_break_between_blocks_has_no_text():
+    """'p. 2' read into the prose as 'p. 2Sweeney'."""
+    op = m.Opinion(type="majority", author="", blocks=[
+        m.Paragraph(text="unreasonable.", prov=m.Prov(1)),
+        m.Paragraph(text="Sweeney later filed", prov=m.Prov(2))])
+    html = render_opinion_ingest(op, ns="o1")
+    assert '<div class="pgbreak" data-pg="2" data-label="p. 2"></div>' in html
+    assert "p. 2" not in _stripped(html)
+
+
+def test_footnote_mark_stays_text_and_is_spaced_from_the_next_block():
+    """Marks stay in the text (as Harvard's do), and one ending a block is
+    kept off the next block's first word ('holding.8Next')."""
+    op = m.Opinion(type="majority", author="", blocks=[
+        m.Paragraph(text="its holding.<footnotemark>8</footnotemark>",
+                    prov=m.Prov(1)),
+        m.Paragraph(text="Next, we", prov=m.Prov(2))])
+    text = _stripped(render_opinion_ingest(op, ns="o1"))
+    assert "holding.8\n" in text and "8Next" not in text
+
+
+def test_blocks_are_separated_by_newlines():
+    """A heading glued to its paragraph indexed as 'IAccording', and a cite
+    split by a page break as 'at31'."""
+    op = m.Opinion(type="majority", author="", blocks=[
+        m.Heading(text="I", prov=m.Prov(1)),
+        m.Paragraph(text="According to 405 So. 3d, at", prov=m.Prov(1)),
+        m.Paragraph(text="31.", prov=m.Prov(2))])
+    text = _stripped(render_opinion_ingest(op, ns="o1"))
+    assert "I\nAccording" in text
+    assert "at\n" in text and "at31" not in text
+
+
+def test_footnote_label_is_separated_from_its_note():
+    """The note's label is inline beside its first word: '1The'."""
+    text = _stripped(render_opinion_ingest(_writing(), ns="o1"))
+    assert "1\n\nA note." in text and "1A" not in text
+
+
+def test_inline_text_before_a_block_is_separated():
+    """The body render's type chip glued to the first paragraph:
+    'majorityThe Court holds'."""
+    from centralia.render.html import block_newlines
+    html = block_newlines('<div class="opinion"><span class="chip">majority'
+                          '</span><p data-pg="1">The Court holds</p></div>')
+    assert "majority\nThe Court holds" in _stripped(html)
+
+
 def test_version_is_the_installed_version():
     """The literal said 0.0.3 while 0.0.4 shipped; it must never lie again."""
     assert centralia.__version__ not in ("", "0.0.3")
