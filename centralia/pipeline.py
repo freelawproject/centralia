@@ -1423,7 +1423,8 @@ def _extract_model(model, court_id: str, pdf_path) -> ExtractionResult:
                         headmatter_claimed=bool(_court_hm),
                         writing_starts=_writing_starts,
                         tables=_tables,
-                        signatures=profile.signatures)
+                        signatures=profile.signatures,
+                        indented_paragraphs=profile.indented_paragraphs)
 
     assembled = _assemble_with(segments_by_page)
     if _court_hm and not assembled.opinions:
@@ -3575,8 +3576,14 @@ def _extract_model(model, court_id: str, pdf_path) -> ExtractionResult:
         # THE APPARATUS OF A PARTY'S SIGNATURE, which a court prints none of:
         # no firm, no bar number, no email, no certificate of service, and it
         # never submits anything respectfully.
-        _appeared_for = bool(_re_filing_appearance.search(_sig_low)
-                             or _re_counsel_apparatus.search(_sig_low))
+        # …AND A COURT THAT DOES NOT SIGN HAS NO SIGNATURE TO READ. With
+        # none, the closing region is only the last eight BLOCKS of prose,
+        # and prose about counsel is not an appearance: McIntosh (601 U. S.
+        # 330) was flagged a filing once its paragraphs were joined and the
+        # eight reached back far enough to mention one.
+        _appeared_for = profile.signatures and bool(
+            _re_filing_appearance.search(_sig_low)
+            or _re_counsel_apparatus.search(_sig_low))
         _named_itself = bool(
             doc.criteria.title and _re_pleading.match(doc.criteria.title))
         # ...AND SOME PAPERS NEVER LET A SIGNATURE BE CLAIMED AT ALL. A

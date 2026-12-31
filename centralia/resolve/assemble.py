@@ -16,9 +16,10 @@ from dataclasses import dataclass, field
 from itertools import chain, repeat
 
 from .. import model as m
-from ..audit import strip_tags
 from ..geometry import DocGeometry
 from ..pdfio.model import Line
+from .assembly.emphasis import fold_broken_emphasis
+from .assembly.flush_merge import flush_merge
 from .bylines import (_DELIVER_VERBS, Byline, BylineParser,
                       conformed_signature_author, normalize_opinion_type,
                       strip_trailing_mark)
@@ -26,37 +27,6 @@ from .footnotes import (FootnoteZones, admit_flush_labels, detect_label,
                         line_markup, line_marks)
 from .hyphens import mend
 from .segments import Segment, Segmenter
-
-
-def _fold_broken_emphasis(previous: str, text: str) -> tuple[str, str]:
-    """Fold an emphasized word broken at a line end back into one run.
-
-    The broken word closes its run on the hyphen and reopens it on the next
-    line or page. Folding the pair leaves the hyphen at the end of
-    `previous`, so the break is seen and the word mended like any other.
-
-    Args:
-        previous: The joined markup so far.
-        text: The next line's markup.
-
-    Returns:
-        `previous` and `text`, without the closing and reopening tags when
-        they fold; unchanged otherwise.
-
-    Examples:
-        >>> _fold_broken_emphasis("Kateland R. Jack-</em>", "<em>son, </em>")
-        ('Kateland R. Jack-', 'son, </em>')
-        >>> _fold_broken_emphasis("<em>v. Da-</em>", "<em>vis</em>, 130 F.")
-        ('<em>v. Da-', 'vis</em>, 130 F.')
-        >>> _fold_broken_emphasis("the <em>pre-</em>", "and post-trial")
-        ('the <em>pre-</em>', 'and post-trial')
-    """
-    broken_emphasis = re.compile(r"-</(em|i|b|strong|u)>$")
-    closing = broken_emphasis.search(previous)
-    opening = f"<{closing.group(1)}>" if closing else None
-    if opening is None or not text.startswith(opening):
-        return previous, text
-    return previous[: closing.start() + 1], text[len(opening) :]
 
 
 def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
@@ -106,7 +76,7 @@ def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
         marker = page_turn_marker(line.page, previous_page)
         previous_page = line.page
         if parts:
-            parts[-1], text = _fold_broken_emphasis(parts[-1], text)
+            parts[-1], text = fold_broken_emphasis(parts[-1], text)
             mended = mend(parts[-1], text, vocab, marker)
             if mended is not None:
                 parts[-1] = mended
@@ -1147,7 +1117,7 @@ def _merge_heading_runs(blocks: list, by_id: dict) -> list:
     segmenter cut the rows apart: a page carrying two leadings (a
     double-spaced body over a single-spaced footnote block) has its bands
     measured off the tighter one, so every row of the page reads as its own
-    segment. Prose survives that — `_flush_merge` rejoins a row that ends
+    segment. Prose survives that — `flush_merge` rejoins a row that ends
     mid-sentence — but a heading has no mid-sentence cue, so it stayed in
     pieces: gud/…15303.118.0 printed a two-part heading as NINE centred
     blocks with a paragraph of air between each, and cand/…419089.7070.2
@@ -1502,7 +1472,8 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
              headmatter_claimed: bool = False,
              writing_starts: dict[int, str] | None = None,
              tables: dict[int, list] | None = None,
-             signatures: bool = True) -> Assembled:
+             signatures: bool = True,
+             indented_paragraphs: bool = False) -> Assembled:
     result = Assembled()
     # The drawn tables of each page, as the caller resolved them (a caption
     # box is withheld upstream — it is headmatter, not a table).
@@ -2822,118 +2793,6 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                 result.headmatter_segments.extend(writing_segs[:banner_at])
                 # The banner itself is the writing's HEADING — keep it.
                 writing_segs = writing_segs[banner_at:]
-        def _flush_merge(blocks: list) -> list:
-            """Rejoin the paragraphs a page break split in two.
-
-            A paragraph continues onto the next page when its first half
-            ends mid-sentence (no closing '.', '!', '?', ':', ';' or
-            closing quote) and its second half opens lowercase: one
-            thought, two sheets. The second half may come back as a
-            blockquote, because an indented body rail reads as a quote; a
-            real quote never opens lowercase mid-sentence, so it is
-            rejoined too.
-
-            The merged paragraph keeps its FIRST page in ``prov`` (it
-            starts there, and that is what ``data-pg`` should say), so the
-            page the paragraph's TAIL sits on is tracked apart from it.
-            Compared against ``prov.page`` instead, every further block of
-            the new page re-reported the same turn: fla/kaczmar merged
-            eight blocks off page 88 onto a paragraph opening on 87 and
-            printed '88' eight times, welded into the prose.
-
-            The turn happens inside the sentence, so a ``<pagenumber>``
-            marker is placed at the seam. It takes a space on BOTH sides:
-            welded to the next word it printed 'respective plans 5of
-            reorganization', where v1 sets '... plans 5 of ...' (bap1
-            banco_popular, and ~62k times across the corpus). A seam on a
-            line-end hyphen is mended by `hyphens.mend`, the marker sitting
-            at the break; an emphasized word broken there is folded back
-            into one run first ('<em>Da-</em>' / '<em>vis</em>'), as `_join`
-            does within a paragraph.
-
-            Args:
-                blocks: A writing's blocks, in reading order.
-
-            Returns:
-                The blocks, each split paragraph rejoined into one.
-
-            Examples:
-                Page 1 ends a paragraph, page 2 opens the next block::
-
-                    'The court held that the' + 'statute applies.'
-                    -> 'The court held that the <pagenumber value="2"/>
-                    statute applies.'
-
-                    'the ac-' + 'tivity was lawful.'
-                    -> 'the ac<pagenumber value="2"/>tivity was lawful.'
-
-                    '<em>v. Da-</em>' + '<em>vis</em>, 130 F.'
-                    -> '<em>v. Da<pagenumber value="2"/>vis</em>, 130 F.'
-
-                    'It is affirmed.' + 'and costs ...'   -> kept apart
-                    'held that' + 'The statute ...'       -> kept apart
-
-                A third block from page 2 that also continues the sentence
-                is joined with a space and no second marker.
-            """
-            sentence_end_marks = '.!?:;"\u201d\u2019'
-            prose_types = (m.Paragraph, m.Blockquote)
-
-            def continues(previous: object, block: object) -> bool:
-                """Tell whether ``block`` continues ``previous``'s sentence.
-
-                Args:
-                    previous: The last block merged so far.
-                    block: The next block of the writing.
-
-                Returns:
-                    True when ``previous`` is a paragraph ending
-                    mid-sentence and ``block`` is prose opening lowercase.
-                """
-                if not isinstance(previous, m.Paragraph):
-                    return False
-                if not isinstance(block, prose_types) or not block.text:
-                    return False
-                previous_plain = strip_tags(previous.text).rstrip()
-                block_plain = strip_tags(block.text).lstrip()
-                return (
-                    bool(previous_plain)
-                    and previous_plain[-1] not in sentence_end_marks
-                    and block_plain[:1].islower()
-                )
-
-            merged: list = []
-            tail_pages: list[int] = []
-            for block in blocks:
-                if not merged or not continues(merged[-1], block):
-                    merged.append(block)
-                    block_prov = getattr(block, "prov", None)
-                    tail_pages.append(getattr(block_prov, "page", 0))
-                    continue
-                previous = merged[-1]
-                head = previous.text.rstrip()
-                tail = block.text.lstrip()
-                page_marker = (
-                    f'<pagenumber value="{block.prov.page}"/>'
-                    if block.prov.page != tail_pages[-1]
-                    else ""
-                )
-                head, tail = _fold_broken_emphasis(head, tail)
-                text = mend(head, tail, vocab, page_marker)
-                if text is None:
-                    marker_space = " " if page_marker else ""
-                    text = f"{head} {page_marker}{marker_space}{tail}"
-                merged[-1] = m.Paragraph(
-                    text=text,
-                    prov=m.Prov(
-                        previous.prov.page,
-                        tuple(previous.prov.line_ids)
-                        + tuple(block.prov.line_ids),
-                    ),
-                )
-                tail_pages[-1] = block.prov.page
-            return merged
-
         # Lines the byline row already claimed must not render again: a
         # '¶ 1.' marker piece and its 'CARROLL, J. Landowner…' row-mate can
         # land in DIFFERENT segments, and the row-mate re-rendered its text
@@ -2976,7 +2835,13 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                     prov=_prov(seg.lines), kind="attestation"))
                 continue
             op.blocks.extend(_segment_blocks(seg, segmenter, vocab))
-        op.blocks = _flush_merge(op.blocks)
+        op.blocks = flush_merge(
+            op.blocks,
+            vocab,
+            lines_by_id={line.id: line for seg in writing_segs
+                         for line in seg.lines},
+            page_geometry=geom if indented_paragraphs else None,
+        )
         # An EMPTY block is never content (a consumed byline row can leave
         # one behind).
         op.blocks = [b for b in op.blocks
