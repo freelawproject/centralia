@@ -40,6 +40,14 @@ class CourtProfile:
     # per court because a label GRID ('Argued:' over 'Decided:') sets rows
     # at the same size and leading and means something else entirely.
     caption_wraps: bool = False
+    # INDENTED PARAGRAPHS: does this court justify its text and indent every
+    # paragraph? Where it does, the page itself says where a paragraph opens:
+    # a line set flush, under a line that fills the measure, runs on from it,
+    # whatever it opens with. scotus indents by 11pt and sets every runover
+    # within 1pt of the rail, in the slip and in the preliminary print.
+    # Default False: a court that sets its paragraphs flush and separates
+    # them by air says nothing by a flush line.
+    indented_paragraphs: bool = False
     # COUNSEL AFTER THE WRITINGS: does this court print its appearance
     # roster BELOW the opinions (ca3's order form) rather than in the
     # headmatter? Default False, and the default is load-bearing: it is the

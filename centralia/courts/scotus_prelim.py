@@ -68,6 +68,7 @@ register_paper(CourtProfile(
     front_matter=("syllabus",),
     para_indent_min=8.0,
     caption_wraps=True,
+    indented_paragraphs=True,
     signatures=False,
 ))
 
