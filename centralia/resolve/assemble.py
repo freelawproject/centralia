@@ -19,6 +19,7 @@ from .. import model as m
 from ..audit import strip_tags
 from ..geometry import DocGeometry
 from ..pdfio.model import Line
+from .assembly.emphasis import fold_broken_emphasis
 from .bylines import (_DELIVER_VERBS, Byline, BylineParser,
                       conformed_signature_author, normalize_opinion_type,
                       strip_trailing_mark)
@@ -26,37 +27,6 @@ from .footnotes import (FootnoteZones, admit_flush_labels, detect_label,
                         line_markup, line_marks)
 from .hyphens import mend
 from .segments import Segment, Segmenter
-
-
-def _fold_broken_emphasis(previous: str, text: str) -> tuple[str, str]:
-    """Fold an emphasized word broken at a line end back into one run.
-
-    The broken word closes its run on the hyphen and reopens it on the next
-    line or page. Folding the pair leaves the hyphen at the end of
-    `previous`, so the break is seen and the word mended like any other.
-
-    Args:
-        previous: The joined markup so far.
-        text: The next line's markup.
-
-    Returns:
-        `previous` and `text`, without the closing and reopening tags when
-        they fold; unchanged otherwise.
-
-    Examples:
-        >>> _fold_broken_emphasis("Kateland R. Jack-</em>", "<em>son, </em>")
-        ('Kateland R. Jack-', 'son, </em>')
-        >>> _fold_broken_emphasis("<em>v. Da-</em>", "<em>vis</em>, 130 F.")
-        ('<em>v. Da-', 'vis</em>, 130 F.')
-        >>> _fold_broken_emphasis("the <em>pre-</em>", "and post-trial")
-        ('the <em>pre-</em>', 'and post-trial')
-    """
-    broken_emphasis = re.compile(r"-</(em|i|b|strong|u)>$")
-    closing = broken_emphasis.search(previous)
-    opening = f"<{closing.group(1)}>" if closing else None
-    if opening is None or not text.startswith(opening):
-        return previous, text
-    return previous[: closing.start() + 1], text[len(opening) :]
 
 
 def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
@@ -106,7 +76,7 @@ def _join(lines: list[Line], vocab: Collection[str] | None) -> str:
         marker = page_turn_marker(line.page, previous_page)
         previous_page = line.page
         if parts:
-            parts[-1], text = _fold_broken_emphasis(parts[-1], text)
+            parts[-1], text = fold_broken_emphasis(parts[-1], text)
             mended = mend(parts[-1], text, vocab, marker)
             if mended is not None:
                 parts[-1] = mended
@@ -2918,7 +2888,7 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                     if block.prov.page != tail_pages[-1]
                     else ""
                 )
-                head, tail = _fold_broken_emphasis(head, tail)
+                head, tail = fold_broken_emphasis(head, tail)
                 text = mend(head, tail, vocab, page_marker)
                 if text is None:
                     marker_space = " " if page_marker else ""
