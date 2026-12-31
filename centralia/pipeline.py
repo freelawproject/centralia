@@ -1423,7 +1423,8 @@ def _extract_model(model, court_id: str, pdf_path) -> ExtractionResult:
                         headmatter_claimed=bool(_court_hm),
                         writing_starts=_writing_starts,
                         tables=_tables,
-                        signatures=profile.signatures)
+                        signatures=profile.signatures,
+                        indented_paragraphs=profile.indented_paragraphs)
 
     assembled = _assemble_with(segments_by_page)
     if _court_hm and not assembled.opinions:

@@ -1472,7 +1472,8 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
              headmatter_claimed: bool = False,
              writing_starts: dict[int, str] | None = None,
              tables: dict[int, list] | None = None,
-             signatures: bool = True) -> Assembled:
+             signatures: bool = True,
+             indented_paragraphs: bool = False) -> Assembled:
     result = Assembled()
     # The drawn tables of each page, as the caller resolved them (a caption
     # box is withheld upstream — it is headmatter, not a table).
@@ -2834,7 +2835,13 @@ def assemble(model, geom: DocGeometry | None, segments_by_page: dict,
                     prov=_prov(seg.lines), kind="attestation"))
                 continue
             op.blocks.extend(_segment_blocks(seg, segmenter, vocab))
-        op.blocks = flush_merge(op.blocks, vocab)
+        op.blocks = flush_merge(
+            op.blocks,
+            vocab,
+            lines_by_id={line.id: line for seg in writing_segs
+                         for line in seg.lines},
+            page_geometry=geom if indented_paragraphs else None,
+        )
         # An EMPTY block is never content (a consumed byline row can leave
         # one behind).
         op.blocks = [b for b in op.blocks

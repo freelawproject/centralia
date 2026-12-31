@@ -26,7 +26,7 @@ class TestFoldBrokenEmphasis:
 
 
 def merge(*blocks: model.Paragraph | model.Blockquote) -> list:
-    """Merge a writing's blocks.
+    """Merge blocks by their words alone.
 
     Args:
         *blocks: A writing's blocks, in reading order.
@@ -34,7 +34,7 @@ def merge(*blocks: model.Paragraph | model.Blockquote) -> list:
     Returns:
         The merged blocks.
     """
-    return flush_merge(list(blocks), Counter())
+    return flush_merge(list(blocks), Counter(), lines_by_id={})
 
 
 def paragraph(page: int, text: str) -> model.Paragraph:
@@ -127,5 +127,13 @@ class TestFlushMerge:
         blocks = [
             paragraph(1, "It is affirmed."),
             paragraph(2, "and costs are taxed."),
+        ]
+        assert merge(*blocks) == blocks
+
+    def test_keeps_a_capital_apart_without_the_page_setting(self) -> None:
+        """Words alone cannot tell a runover that opens on a capital."""
+        blocks = [
+            paragraph(1, "See Kirtsaeng v. Smith, 568"),
+            paragraph(2, "U. S. 519, 530 (2013)."),
         ]
         assert merge(*blocks) == blocks
